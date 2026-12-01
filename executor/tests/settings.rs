@@ -84,7 +84,7 @@ impl Fixture {
         for id in [ID, OTHER] {
             fixture.write_vm(id, json!({
                 "uuid": id, "brand": "lx", "state": "running",
-                "alias": "original", "autoboot": true, "cpu_cap": 317,
+                "alias": "original", "autoboot": true, "cpu_cap": 317, "cpu_shares": 113,
                 "customer_metadata": {"root_pw": "NEVER_ROUNDTRIP_THIS_SECRET"},
                 "internal_metadata": {"password": "INTERNAL_SECRET"},
                 "nics": [{"ip":"192.0.2.17"}], "quota": 12,
@@ -251,6 +251,7 @@ async fn preview_and_apply_validate_actual_brand_and_preserve_unedited_native_pr
     for field in [
         "autoboot",
         "cpu_cap",
+        "cpu_shares",
         "quota",
         "customer_metadata",
         "internal_metadata",
@@ -292,6 +293,8 @@ async fn stale_edits_cover_both_editable_fields_and_native_brand_and_state() {
     for (field, replacement) in [
         ("alias", json!("external")),
         ("autoboot", json!(false)),
+        ("cpu_cap", json!(400)),
+        ("cpu_shares", json!(200)),
         ("brand", json!("bhyve")),
         ("state", json!("stopped")),
     ] {
@@ -323,6 +326,12 @@ async fn unknown_and_wrongly_typed_fields_never_reach_native_commands() {
         json!({"customer_metadata":{"root_pw":"secret"}}),
         json!({"autoboot":"false"}),
         json!({"alias":12}),
+        json!({"cpu_cap":-1}),
+        json!({"cpu_cap":1.5}),
+        json!({"cpu_cap":"100"}),
+        json!({"cpu_shares":-1}),
+        json!({"cpu_shares":1.5}),
+        json!({"cpu_shares":true}),
     ] {
         let body = json!({"expected_token":"untrusted", "changes":changes});
         let (status, _) = fixture.request(Method::POST, "", body, true).await;
@@ -441,5 +450,102 @@ async fn settings_holds_vm_exclusion_during_native_validation_without_blocking_o
     );
     assert_eq!(updated.0, StatusCode::OK, "{}", updated.1);
     fixture.snapshot().await;
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn cpu_updates_preserve_other_fields_and_validate_each_supported_brand() {
+    for brand in ["joyent", "joyent-minimal", "builder", "lx", "bhyve", "kvm"] {
+        let fixture = Fixture::new();
+        let mut vm = fixture.vm(ID);
+        vm["brand"] = json!(brand);
+        fixture.write_vm(ID, vm.clone());
+        let snapshot = fixture.snapshot().await;
+        let body = json!({"expected_token":snapshot["token"],"changes":{"cpu_cap":0,"cpu_shares":0}});
+        let (status, preview) =
+            fixture.request(Method::POST, "/preview", body.clone(), true).await;
+        assert_eq!(status, StatusCode::OK, "{preview}");
+        assert_eq!(fixture.vm(ID), vm);
+        let (status, result) =
+            fixture.request(Method::POST, "", body, true).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(result["current"]["config"]["values"]["cpu_cap"], 0);
+        assert_eq!(result["current"]["config"]["values"]["cpu_shares"], 0);
+        assert_eq!(
+            fixture.vm(ID)["customer_metadata"],
+            vm["customer_metadata"]
+        );
+        let calls = fixture.calls();
+        let update =
+            calls.iter().find(|call| call["args"][0] == "update").unwrap();
+        assert_eq!(update["input"], json!({"cpu_cap":0,"cpu_shares":0}));
+        for call in calls.iter().filter(|call| call["args"][0] == "validate") {
+            assert_eq!(call["args"], json!(["validate", "update", brand]));
+        }
+        fixture.close().await;
+    }
+}
+
+#[tokio::test]
+async fn cpu_omission_preserves_absence_and_changes_invalidate_open_editors() {
+    let fixture = Fixture::new();
+    let mut vm = fixture.vm(ID);
+    vm.as_object_mut().unwrap().remove("cpu_cap");
+    vm.as_object_mut().unwrap().remove("cpu_shares");
+    fixture.write_vm(ID, vm);
+    let snapshot = fixture.snapshot().await;
+    assert!(snapshot["config"]["values"]["cpu_cap"].is_null());
+    let (status, _) = fixture
+        .request(
+            Method::POST,
+            "",
+            json!({
+                "expected_token":snapshot["token"],"changes":{"alias":"renamed"}
+            }),
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(fixture.vm(ID).get("cpu_cap").is_none());
+    for field in ["cpu_cap", "cpu_shares"] {
+        let snapshot = fixture.snapshot().await;
+        let mut vm = fixture.vm(ID);
+        vm[field] = json!(200);
+        fixture.write_vm(ID, vm);
+        assert_eq!(fixture.request(Method::POST, "", json!({
+            "expected_token":snapshot["token"],"changes":{"alias":"stale"}
+        }), true).await.0, StatusCode::CONFLICT);
+    }
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn invalid_cpu_types_and_unsupported_brand_never_update_vm() {
+    let fixture = Fixture::new();
+    for value in [json!(-1), json!(0.5), json!("100"), json!(true)] {
+        assert_eq!(
+            fixture
+                .request(
+                    Method::POST,
+                    "",
+                    json!({
+                        "expected_token":"invalid","changes":{"cpu_cap":value}
+                    }),
+                    true
+                )
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert!(fixture.calls().is_empty());
+    let mut vm = fixture.vm(ID);
+    vm["brand"] = json!("other");
+    fixture.write_vm(ID, vm.clone());
+    let snapshot = fixture.snapshot().await;
+    assert_eq!(fixture.request(Method::POST, "", json!({
+        "expected_token":snapshot["token"],"changes":{"cpu_shares":42}
+    }), true).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(fixture.vm(ID), vm);
     fixture.close().await;
 }

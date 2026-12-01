@@ -14,6 +14,8 @@ use uuid::Uuid;
 pub struct SettingsValues {
     pub alias: Option<String>,
     pub autoboot: bool,
+    pub cpu_cap: Option<u64>,
+    pub cpu_shares: Option<u64>,
 }
 
 impl SettingsValues {
@@ -26,6 +28,12 @@ impl SettingsValues {
             },
             autoboot: (self.autoboot != desired.autoboot)
                 .then_some(desired.autoboot),
+            cpu_cap: (self.cpu_cap != desired.cpu_cap)
+                .then_some(desired.cpu_cap)
+                .flatten(),
+            cpu_shares: (self.cpu_shares != desired.cpu_shares)
+                .then_some(desired.cpu_shares)
+                .flatten(),
         }
     }
 }
@@ -38,6 +46,15 @@ pub struct SettingsConfig {
     pub brand: String,
     pub state: String,
     pub values: SettingsValues,
+}
+
+impl SettingsConfig {
+    pub fn supports_cpu_settings(&self) -> bool {
+        matches!(
+            self.brand.as_str(),
+            "joyent" | "joyent-minimal" | "builder" | "lx" | "bhyve" | "kvm"
+        )
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
@@ -56,17 +73,26 @@ pub struct SettingsPatch {
     pub alias: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autoboot: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_cap: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_shares: Option<u64>,
 }
 
 impl SettingsPatch {
     pub fn is_empty(&self) -> bool {
-        self.alias.is_none() && self.autoboot.is_none()
+        self.alias.is_none()
+            && self.autoboot.is_none()
+            && self.cpu_cap.is_none()
+            && self.cpu_shares.is_none()
     }
 
     pub fn apply_to(&self, current: &SettingsValues) -> SettingsValues {
         SettingsValues {
             alias: self.alias.clone().or_else(|| current.alias.clone()),
             autoboot: self.autoboot.unwrap_or(current.autoboot),
+            cpu_cap: self.cpu_cap.or(current.cpu_cap),
+            cpu_shares: self.cpu_shares.or(current.cpu_shares),
         }
     }
 }
@@ -102,7 +128,7 @@ mod tests {
 
     #[test]
     fn patch_rejects_non_allowlisted_native_properties() {
-        for field in ["customer_metadata", "brand", "ram", "cpu_cap", "disks"] {
+        for field in ["customer_metadata", "brand", "ram", "disks"] {
             let json = format!("{{\"{field}\":42}}");
             assert!(serde_json::from_str::<SettingsPatch>(&json).is_err());
         }
@@ -110,10 +136,18 @@ mod tests {
 
     #[test]
     fn changing_alias_does_not_send_unchanged_autoboot() {
-        let before =
-            SettingsValues { alias: Some("before".into()), autoboot: true };
-        let after =
-            SettingsValues { alias: Some("after".into()), autoboot: true };
+        let before = SettingsValues {
+            alias: Some("before".into()),
+            autoboot: true,
+            cpu_cap: Some(300),
+            cpu_shares: Some(100),
+        };
+        let after = SettingsValues {
+            alias: Some("after".into()),
+            autoboot: true,
+            cpu_cap: Some(300),
+            cpu_shares: Some(100),
+        };
         assert_eq!(
             serde_json::to_value(before.changes_to(&after)).unwrap(),
             serde_json::json!({"alias":"after"})
@@ -124,10 +158,20 @@ mod tests {
     fn explicit_false_is_not_confused_with_omission() {
         let patch: SettingsPatch =
             serde_json::from_str("{\"autoboot\":false}").unwrap();
-        let before = SettingsValues { alias: None, autoboot: true };
+        let before = SettingsValues {
+            alias: None,
+            autoboot: true,
+            cpu_cap: None,
+            cpu_shares: None,
+        };
         assert_eq!(
             patch.apply_to(&before),
-            SettingsValues { alias: None, autoboot: false }
+            SettingsValues {
+                alias: None,
+                autoboot: false,
+                cpu_cap: None,
+                cpu_shares: None,
+            }
         );
     }
 }

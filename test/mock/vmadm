@@ -57,6 +57,7 @@ function validateSettings (payload, brand) {
   for (const [field, value] of Object.entries(payload)) {
     if (field === 'alias' && typeof value === 'string') continue
     if (field === 'autoboot' && typeof value === 'boolean') continue
+    if ((field === 'cpu_cap' || field === 'cpu_shares') && Number.isSafeInteger(value) && value >= 0) continue
     fatal(`Unsupported or incorrectly typed settings property: ${field}`)
   }
 }

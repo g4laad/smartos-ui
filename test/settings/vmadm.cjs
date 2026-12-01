@@ -22,6 +22,7 @@ function validate (payload) {
   for (const [field, value] of Object.entries(payload)) {
     if (field === 'alias' && typeof value === 'string') continue
     if (field === 'autoboot' && typeof value === 'boolean') continue
+    if ((field === 'cpu_cap' || field === 'cpu_shares') && Number.isSafeInteger(value) && value >= 0) continue
     fail(`Unsupported or incorrectly typed update property: ${field}`)
   }
 }

@@ -61,21 +61,31 @@
       first.querySelector('#settings-alias').dispatchEvent(new firstWindow.Event('input', { bubbles: true }))
       first.querySelector('#settings-autoboot').value = 'false'
       first.querySelector('#settings-autoboot').dispatchEvent(new firstWindow.Event('change', { bubbles: true }))
+      first.querySelector('#settings-cpu-cap').value = '0'
+      first.querySelector('#settings-cpu-cap').dispatchEvent(new firstWindow.Event('input', { bubbles: true }))
+      first.querySelector('#settings-cpu-shares').value = '227'
+      first.querySelector('#settings-cpu-shares').dispatchEvent(new firstWindow.Event('input', { bubbles: true }))
       first.querySelector('button[type=submit]').click()
       await until(() => first.querySelector('section[aria-label="Settings preview"]'), 'real before/after preview')
       assert(first.querySelector('table').textContent.includes('settings-browser-owned-updated'), 'Preview lacks proposed alias')
       assert(first.querySelector('table').textContent.includes('Enabled') && first.querySelector('table').textContent.includes('Disabled'), 'Preview lacks autoboot before/after values')
+      assert(first.querySelector('table').textContent.includes('317% of one CPU') && first.querySelector('table').textContent.includes('No cap (unlimited)'), 'Preview lacks CPU cap units or explicit unlimited value')
+      assert(first.querySelector('table').textContent.includes('113 shares') && first.querySelector('table').textContent.includes('227 shares'), 'Preview lacks relative CPU share weights')
       const observed = await fetch(URL, { cache: 'no-store' })
       assert(observed.headers.get('Cache-Control') === 'no-store', 'Settings GET can be cached')
       const observedDoc = new DOMParser().parseFromString(await observed.text(), 'text/html')
       assert(observedDoc.querySelector('#settings-alias').value === 'settings-browser-owned', 'Preview mutated native settings')
       assert(observedDoc.querySelector('#settings-autoboot').value === 'true', 'Preview changed autoboot')
+      assert(observedDoc.querySelector('#settings-cpu-cap').value === '317', 'Preview changed CPU cap')
+      assert(observedDoc.querySelector('#settings-cpu-shares').value === '113', 'Preview changed CPU shares')
       const apply = [...first.querySelectorAll('button')].find(button => button.textContent.trim() === 'Apply settings')
       assert(apply, 'Real apply control missing')
       apply.click()
       await until(() => first.querySelector('[role=status]') && first.querySelector('#settings-alias'), 'authoritative result after native update')
       assert(first.querySelector('#settings-alias').value === 'settings-browser-owned-updated', 'Updated alias not re-read')
       assert(first.querySelector('#settings-autoboot').value === 'false', 'Updated autoboot not re-read')
+      assert(first.querySelector('#settings-cpu-cap').value === '0', 'Uncapped CPU setting was not re-read')
+      assert(first.querySelector('#settings-cpu-shares').value === '227', 'CPU share weight was not re-read')
       const second = frames[1].contentDocument
       second.querySelector('#settings-alias').value = 'settings-browser-owned-stale'
       second.querySelector('button[type=submit]').click()
@@ -85,12 +95,13 @@
       const finalResponse = await fetch(URL, { cache: 'no-store' })
       const finalDoc = new DOMParser().parseFromString(await finalResponse.text(), 'text/html')
       assert(finalDoc.querySelector('#settings-alias').value === 'settings-browser-owned-updated', 'Stale edit overwrote applied settings')
+      assert(finalDoc.querySelector('#settings-cpu-cap').value === '0' && finalDoc.querySelector('#settings-cpu-shares').value === '227', 'Stale editor overwrote CPU settings')
       await until(() => requests.length >= 3, 'actual HTMX request completion')
       for (const request of requests) {
         assert(request.status === 200 && request.cache === 'no-store', 'Settings HTMX response must be swappable and uncacheable')
         assert(!request.response.includes('SETTINGS_FIXTURE_SECRET'), 'Guest secret reached an editor response')
       }
-      return { passed: ['real preview is non-mutating', 'alias/autoboot apply and authoritative re-read', 'stale editor rejected', 'no-store and no secret roundtrip'], requests }
+      return { passed: ['real preview is non-mutating', 'alias/autoboot apply and authoritative re-read', 'CPU cap zero and relative shares preview/apply', 'stale editor rejected', 'no-store and no secret roundtrip'], requests }
     } finally {
       running = false
       // Keep real result frames visible for inspection; no response DOM is fabricated.

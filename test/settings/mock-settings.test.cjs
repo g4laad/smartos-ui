@@ -25,6 +25,7 @@ async function fixture (t, brand = 'lx') {
     alias: 'original',
     autoboot: true,
     cpu_cap: 317,
+    cpu_shares: 113,
     customer_metadata: { root_pw: 'preserved-secret' },
     nics: [{ ip: '192.0.2.17' }],
     last_modified: '2026-01-01T00:00:00Z'
@@ -65,9 +66,14 @@ test('native settings mock updates only supplied alias/autoboot and preserves ot
 
 for (const [name, payload] of [
   ['arbitrary native metadata', { customer_metadata: { root_pw: 'overwrite' } }],
-  ['later CPU fields', { cpu_cap: 100 }],
   ['wrong boolean type', { autoboot: 'false' }],
   ['wrong alias type', { alias: 12 }],
+  ['negative CPU cap', { cpu_cap: -1 }],
+  ['fractional CPU cap', { cpu_cap: 0.5 }],
+  ['string CPU cap', { cpu_cap: '100' }],
+  ['negative CPU shares', { cpu_shares: -1 }],
+  ['fractional CPU shares', { cpu_shares: 0.5 }],
+  ['boolean CPU shares', { cpu_shares: true }],
   ['non-object payload', []]
 ]) {
   test(`native settings mock rejects ${name} without changing VM`, async t => {
@@ -83,4 +89,14 @@ test('native settings mock requires the separate actual-brand validation argumen
   await assert.rejects(f.command(['validate', 'update'], { alias: 'new' }), /Unsupported settings brand/)
   await assert.rejects(f.command(['validate', 'update', 'unknown'], { alias: 'new' }), /Unsupported settings brand/)
   assert.deepEqual(await f.read(), f.vm)
+})
+
+test('native mock preserves explicit zero cap and relative shares without changing other fields', async t => {
+  const f = await fixture(t)
+  await f.command(['validate', 'update', 'lx'], { cpu_cap: 0, cpu_shares: 0 })
+  await f.command(['update', ID], { cpu_cap: 0, cpu_shares: 0 })
+  const observed = await f.get()
+  assert.equal(observed.cpu_cap, 0)
+  assert.equal(observed.cpu_shares, 0)
+  assert.deepEqual(observed.customer_metadata, f.vm.customer_metadata)
 })

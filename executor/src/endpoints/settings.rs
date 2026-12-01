@@ -25,6 +25,8 @@ struct NativeConfig {
     state: String,
     alias: Option<String>,
     autoboot: bool,
+    cpu_cap: Option<u64>,
+    cpu_shares: Option<u64>,
 }
 
 async fn read_settings(
@@ -64,6 +66,8 @@ async fn read_settings(
         values: SettingsValues {
             alias: native.alias,
             autoboot: native.autoboot,
+            cpu_cap: native.cpu_cap,
+            cpu_shares: native.cpu_shares,
         },
     };
     // A canonical, non-secret expected baseline; not an authorization credential.
@@ -83,6 +87,15 @@ async fn prepare(
             StatusCode::CONFLICT,
             "Settings or VM state changed since this edit began. Reload settings and preview again.".into(),
         ));
+    }
+    if (request.changes.cpu_cap.is_some()
+        || request.changes.cpu_shares.is_some())
+        && !before.config.supports_cpu_settings()
+    {
+        return Err(to_bad_request(format!(
+            "CPU settings are not supported for native brand {}.",
+            before.config.brand
+        )));
     }
     let after = request.changes.apply_to(&before.config.values);
     let changes = before.config.values.changes_to(&after);

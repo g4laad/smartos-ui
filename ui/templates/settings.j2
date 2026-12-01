@@ -16,7 +16,7 @@
       <a class="text-blue-500 underline" href="/instances/{{id}}" data-hx-get="/instances/{{id}}" data-hx-target="#main" data-hx-select="#content">Instance details</a>
       · <a class="text-blue-500 underline" href="/instances/{{id}}/settings" data-hx-get="/instances/{{id}}/settings" data-hx-target="#main" data-hx-select="#content">Reload settings</a>
     </p>
-    <p>Only alias and autoboot are editable here. Alias does not change the guest hostname. Autoboot controls automatic boot when the host boots; it does not start or stop this VM now.</p>
+    <p>Alias does not change the guest hostname. Autoboot controls automatic boot when the host boots; it does not start or stop this VM now.</p>
     <p>Other executor mutations are excluded while validating and applying. Changes by administrators outside this executor can still race with an update.</p>
     {% if let Some(message) = message %}
       <p role="status" class="border border-blue-500 p-4">{{message}}</p>
@@ -41,6 +41,23 @@
             <option value="false" {% if !autoboot %}selected{% endif %}>Disabled</option>
           </select>
         </div>
+        {% if snapshot.config.supports_cpu_settings() %}
+          <fieldset class="space-y-4">
+            <legend class="text-lg">CPU scheduling limits</legend>
+            <div>
+              <label for="settings-cpu-cap" class="block">CPU cap — percent of one CPU</label>
+              <input id="settings-cpu-cap" name="cpu_cap" type="number" min="0" step="1" value="{{cpu_cap}}" placeholder="No cap configured (unlimited)" aria-describedby="settings-cpu-cap-help" class="bg-white/5 rounded border border-white/10 p-2 w-full">
+              <p id="settings-cpu-cap-help">100 = one CPU, 300 = three CPUs; 0 = no cap (unlimited). {% if snapshot.config.values.cpu_cap.is_none() %}No native cap is configured (unlimited).{% endif %} Leave blank to keep the current value.</p>
+            </div>
+            <div>
+              <label for="settings-cpu-shares" class="block">CPU shares — relative contention weight</label>
+              <input id="settings-cpu-shares" name="cpu_shares" type="number" min="0" step="1" value="{{cpu_shares}}" placeholder="Not reported" aria-describedby="settings-cpu-shares-help" class="bg-white/5 rounded border border-white/10 p-2 w-full">
+              <p id="settings-cpu-shares-help">Relative scheduling weight when VMs contend for CPU, not a percent or reserved CPU capacity. {% if snapshot.config.values.cpu_shares.is_none() %}Native shares were not reported; vmadm documents a default of 100.{% endif %} Leave blank to keep the current value. Native validation checks the actual brand.</p>
+            </div>
+          </fieldset>
+        {% else %}
+          <p>CPU settings are unavailable for this native brand.</p>
+        {% endif %}
         <button type="submit" class="btn btn-primary">Preview changes</button>
       </form>
     {% endif %}
@@ -53,6 +70,10 @@
           <tbody>
             <tr><th>Alias</th><td>{% if let Some(value) = preview.before.config.values.alias %}{{value}}{% else %}Not set{% endif %}</td><td>{% if let Some(value) = preview.after.alias %}{{value}}{% else %}Not set{% endif %}</td></tr>
             <tr><th>Autoboot on host boot</th><td>{% if preview.before.config.values.autoboot %}Enabled{% else %}Disabled{% endif %}</td><td>{% if preview.after.autoboot %}Enabled{% else %}Disabled{% endif %}</td></tr>
+            {% if preview.before.config.supports_cpu_settings() %}
+              <tr><th>CPU cap — percent of one CPU</th><td>{% if let Some(value) = preview.before.config.values.cpu_cap %}{% if value.to_owned() == 0 %}No cap (unlimited){% else %}{{value}}% of one CPU{% endif %}{% else %}No cap configured (unlimited){% endif %}</td><td>{% if let Some(value) = preview.after.cpu_cap %}{% if value.to_owned() == 0 %}No cap (unlimited){% else %}{{value}}% of one CPU{% endif %}{% else %}No cap configured (unlimited){% endif %}</td></tr>
+              <tr><th>CPU shares — relative contention weight</th><td>{% if let Some(value) = preview.before.config.values.cpu_shares %}{{value}} shares{% else %}Not reported{% endif %}</td><td>{% if let Some(value) = preview.after.cpu_shares %}{{value}} shares{% else %}Not reported{% endif %}</td></tr>
+            {% endif %}
           </tbody>
         </table>
         <p class="whitespace-pre-wrap">{{preview.validation_message}}</p>
@@ -62,6 +83,8 @@
             <input type="hidden" name="expected_token" value="{{preview.before.token}}">
             <input type="hidden" name="alias" value="{{alias}}">
             <input type="hidden" name="autoboot" value="{{autoboot}}">
+            <input type="hidden" name="cpu_cap" value="{{cpu_cap}}">
+            <input type="hidden" name="cpu_shares" value="{{cpu_shares}}">
             <p class="mb-4">Apply only the changes shown above. The executor checks this baseline and validates against the actual brand again before updating.</p>
             <button type="submit" class="btn btn-primary">Apply settings</button>
           </form>

@@ -40,6 +40,8 @@ impl Fixture {
             current: snapshot(SettingsValues {
                 alias: Some("original".into()),
                 autoboot: true,
+                cpu_cap: Some(317),
+                cpu_shares: Some(113),
             }),
             calls: Vec::new(),
             validation_error: false,
@@ -192,6 +194,8 @@ async fn settings_native_and_stale_errors_remain_visible_in_swappable_html() {
     fixture.state.lock().unwrap().current = snapshot(SettingsValues {
         alias: Some("external".into()),
         autoboot: true,
+        cpu_cap: Some(317),
+        cpu_shares: Some(113),
     });
     let response = fixture
         .ui
@@ -254,8 +258,12 @@ async fn settings_routes_require_session_before_backend_calls() {
 #[tokio::test]
 async fn empty_alias_input_preserves_absent_alias_without_sending_a_change() {
     let fixture = Fixture::new().await;
-    fixture.state.lock().unwrap().current =
-        snapshot(SettingsValues { alias: None, autoboot: true });
+    fixture.state.lock().unwrap().current = snapshot(SettingsValues {
+        alias: None,
+        autoboot: true,
+        cpu_cap: None,
+        cpu_shares: None,
+    });
     let form = fixture.form("", true);
     let response = fixture
         .ui
@@ -291,6 +299,55 @@ async fn malformed_or_wrong_vm_baselines_are_visible_without_backend_mutation()
         assert!(html.contains("role=\"alert\""));
         assert!(html.contains("Reload settings"));
         assert!(!html.contains("Apply settings"));
+    }
+    assert!(fixture.state.lock().unwrap().calls.is_empty());
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn cpu_form_previews_explicit_zero_and_keeps_blank_fields_unchanged() {
+    let fixture = Fixture::new().await;
+    let html = fixture
+        .ui
+        .get(&format!("/instances/{ID}/settings"))
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(html.contains("percent of one CPU"));
+    assert!(html.contains("relative contention weight"));
+    let form =
+        format!("{}&cpu_cap=0&cpu_shares=", fixture.form("original", true));
+    let html = fixture
+        .ui
+        .post(&format!("/instances/{ID}/settings/preview"), &form)
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(html.contains("No cap (unlimited)"));
+    assert_eq!(
+        fixture.state.lock().unwrap().calls.last().unwrap().1["changes"],
+        json!({"cpu_cap":0})
+    );
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn cpu_form_rejects_negative_fractional_and_overflow_without_backend_call(
+) {
+    let fixture = Fixture::new().await;
+    for value in ["-1", "1.5", "18446744073709551616"] {
+        let form =
+            format!("{}&cpu_shares={value}", fixture.form("original", true));
+        let html = fixture
+            .ui
+            .post(&format!("/instances/{ID}/settings/preview"), &form)
+            .await
+            .text()
+            .await
+            .unwrap();
+        assert!(html.contains("non-negative integer"));
     }
     assert!(fixture.state.lock().unwrap().calls.is_empty());
     fixture.close().await;

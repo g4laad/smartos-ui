@@ -28,6 +28,8 @@ struct SettingsTemplate {
     preview: Option<SettingsPreview>,
     alias: String,
     autoboot: bool,
+    cpu_cap: String,
+    cpu_shares: String,
     message: Option<String>,
     error: Option<String>,
 }
@@ -41,6 +43,8 @@ impl SettingsTemplate {
             preview: None,
             alias: String::new(),
             autoboot: false,
+            cpu_cap: String::new(),
+            cpu_shares: String::new(),
             message: None,
             error: None,
         }
@@ -49,6 +53,18 @@ impl SettingsTemplate {
     fn set_snapshot(&mut self, snapshot: SettingsSnapshot) {
         self.alias = snapshot.config.values.alias.clone().unwrap_or_default();
         self.autoboot = snapshot.config.values.autoboot;
+        self.cpu_cap = snapshot
+            .config
+            .values
+            .cpu_cap
+            .map(|value| value.to_string())
+            .unwrap_or_default();
+        self.cpu_shares = snapshot
+            .config
+            .values
+            .cpu_shares
+            .map(|value| value.to_string())
+            .unwrap_or_default();
         self.snapshot = Some(snapshot);
     }
 
@@ -67,6 +83,10 @@ pub struct SettingsForm {
     expected_token: String,
     alias: String,
     autoboot: bool,
+    #[serde(default)]
+    cpu_cap: String,
+    #[serde(default)]
+    cpu_shares: String,
 }
 
 impl SettingsForm {
@@ -86,12 +106,41 @@ impl SettingsForm {
             } else {
                 Some(self.alias)
             };
-        let desired = SettingsValues { alias, autoboot: self.autoboot };
+        let desired = SettingsValues {
+            alias,
+            autoboot: self.autoboot,
+            cpu_cap: parse_cpu_input(
+                &self.cpu_cap,
+                baseline.values.cpu_cap,
+                "CPU cap",
+            )?,
+            cpu_shares: parse_cpu_input(
+                &self.cpu_shares,
+                baseline.values.cpu_shares,
+                "CPU shares",
+            )?,
+        };
         Ok(SettingsRequest {
             expected_token: self.expected_token,
             changes: baseline.values.changes_to(&desired),
         })
     }
+}
+
+fn parse_cpu_input(
+    input: &str,
+    current: Option<u64>,
+    field: &str,
+) -> Result<Option<u64>, HttpError> {
+    let input = input.trim();
+    if input.is_empty() {
+        return Ok(current);
+    }
+    input.parse().map(Some).map_err(|_| {
+        to_bad_request(format!(
+            "{field} must be a non-negative integer. Leave blank to keep the current value."
+        ))
+    })
 }
 
 #[endpoint {
@@ -142,6 +191,16 @@ pub async fn preview_by_id(
                     template.alias =
                         preview.after.alias.clone().unwrap_or_default();
                     template.autoboot = preview.after.autoboot;
+                    template.cpu_cap = preview
+                        .after
+                        .cpu_cap
+                        .map(|value| value.to_string())
+                        .unwrap_or_default();
+                    template.cpu_shares = preview
+                        .after
+                        .cpu_shares
+                        .map(|value| value.to_string())
+                        .unwrap_or_default();
                     template.preview = Some(preview);
                 }
                 Err(error) => template.error = Some(error.message),
