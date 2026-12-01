@@ -5,7 +5,7 @@
  */
 
 /*
- * Copyright 2024 MNX Cloud, Inc.
+ * Copyright 2026 MNX Cloud, Inc.
  */
 
 //! Sessions are stored in-memory in a
@@ -60,9 +60,28 @@ pub struct Session {
 /// Extract the Session ID from the `Cookie` header (if any)
 fn get_id(ctx: &RequestContext<Context>) -> Option<&str> {
     let mut id = None;
-    if let Some(cookie) = ctx.request.headers().get("Cookie") {
-        if let Ok(session_id) = cookie.to_str() {
-            id = Some(session_id);
+    for header in ctx.request.headers().get_all("Cookie") {
+        let header = header.to_str().ok()?;
+        for cookie in header.split(';') {
+            let cookie = cookie.trim();
+            let (name, value) = match cookie.split_once('=') {
+                Some(parts) => parts,
+                None if cookie == COOKIE_NAME => return None,
+                None => continue,
+            };
+            if name.trim() != COOKIE_NAME {
+                continue;
+            }
+            if id.is_some()
+                || name != COOKIE_NAME
+                || value.len() != SESSION_ID_LENGTH
+                || !value.bytes().all(|c| {
+                    c.is_ascii_alphanumeric() || c == b'_' || c == b'-'
+                })
+            {
+                return None;
+            }
+            id = Some(value);
         }
     }
     id
@@ -72,7 +91,7 @@ fn get_id(ctx: &RequestContext<Context>) -> Option<&str> {
 /// the `Cookie` header of the current request.
 pub fn is_valid(ctx: &RequestContext<Context>) -> bool {
     if let Some(id) = get_id(ctx) {
-        if let Ok(mut sessions) = ctx.context().sessions.clone().lock() {
+        if let Ok(mut sessions) = ctx.context().sessions.lock() {
             if let Some(session) = sessions.get(id) {
                 if OffsetDateTime::now_utc() < session.expires {
                     return true;
@@ -92,15 +111,13 @@ pub fn create(
     username: String,
 ) -> Result<Response<Body>, HttpError> {
     let response = Response::builder();
-    if let Ok(mut sessions) = ctx.context().sessions.clone().lock() {
+    if let Ok(mut sessions) = ctx.context().sessions.lock() {
         let session_id = nanoid!(SESSION_ID_LENGTH);
         let expires =
             OffsetDateTime::now_utc() + Duration::HOUR * SESSION_HOURS;
 
-        sessions.insert(
-            format!("{}={}", COOKIE_NAME, &session_id),
-            Session { login: username.clone(), expires },
-        );
+        sessions
+            .insert(session_id.clone(), Session { login: username, expires });
         let expires_formatted =
             expires.format(&Rfc2822).map_err(to_internal_error)?;
 
@@ -130,17 +147,17 @@ pub fn destroy(
     let login_path = String::from("/login");
     let mut response = http_response_temporary_redirect(login_path)?;
     if let Some(session_id) = get_id(ctx) {
-        if let Ok(mut sessions) = ctx.context().sessions.clone().lock() {
-            if sessions.remove(session_id).is_some() {
-                let headers = response.headers_mut();
-                let cookie = HeaderValue::from_str(&format!(
-                    "{}; {}; Max-Age=0;",
-                    session_id, COOKIE_ATTRS
-                ))
-                .map_err(|e| HttpError::for_bad_request(None, e.to_string()))?;
-                headers.insert("Set-Cookie", cookie);
-            }
-        }
+        ctx.context()
+            .sessions
+            .lock()
+            .map_err(|_| to_internal_error("session lock poisoned"))?
+            .remove(session_id);
     }
+    response.headers_mut().insert(
+        "Set-Cookie",
+        HeaderValue::from_static(
+            "__Host-ID=; HttpOnly; SameSite=Strict; Secure; Path=/; Max-Age=0",
+        ),
+    );
     Ok(response)
 }
