@@ -5,7 +5,8 @@
  */
 
 /*
- * Copyright 2024 MNX Cloud, Inc.
+ * Copyright 2026 MNX Cloud, Inc.
  */
 
+pub mod command;
 pub mod endpoints;

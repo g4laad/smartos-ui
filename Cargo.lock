@@ -1825,6 +1825,8 @@ dependencies = [
  "dropshot",
  "http 0.2.12",
  "hyper",
+ "libc",
+ "pwhash",
  "schemars",
  "serde",
  "serde_json",
