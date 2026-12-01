@@ -48,6 +48,15 @@ function randInt () {
 }
 
 const cmd = {
+  get: ([uuid]) => console.log(JSON.stringify(getPayload(uuid))),
+  reboot: ([uuid]) => {
+    const vm = getPayload(uuid)
+    if (vm.state !== 'running') fatal(`Cannot reboot VM ${uuid}: not running`)
+    vm.boot_timestamp = new Date()
+    vm.last_modified = new Date()
+    setPayload(vm)
+    console.error(`Successfully rebooted VM ${uuid}`)
+  },
   create: () => {
     const vm = getPayload()
     vm.v = 1

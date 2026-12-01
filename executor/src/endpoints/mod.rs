@@ -33,6 +33,7 @@ pub mod auth;
 pub mod config;
 pub mod image;
 pub mod instance;
+pub mod lifecycle;
 pub mod nictag;
 pub mod sysinfo;
 
@@ -139,6 +140,7 @@ pub fn api_description() -> Result<ApiDescription<Context>, String> {
     api.register(instance::stop_by_id)?;
     api.register(instance::start_by_id)?;
     api.register(instance::info_by_id)?;
+    api.register(lifecycle::post_reboot)?;
     api.register(nictag::get_index)?;
     api.register(get_ping)?;
     api.register(config::get_gz_index)?;

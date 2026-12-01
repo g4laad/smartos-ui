@@ -14,6 +14,7 @@ pub mod executor_auth;
 pub mod http_server;
 pub mod image;
 pub mod instance;
+pub mod lifecycle;
 pub mod nictag;
 pub mod serde_helpers;
 pub mod sysinfo;

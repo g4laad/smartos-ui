@@ -30,6 +30,8 @@ use slog::Logger;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
+mod lifecycle;
+
 #[derive(Clone, Copy)]
 struct ClientTimeouts {
     connect: Duration,

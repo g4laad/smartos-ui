@@ -54,6 +54,14 @@
     {% endif %}
     {% if instance.generic.state == "running" %}
       <button
+        type="button"
+        data-hx-post="/instances/{{instance.generic.uuid}}/reboot"
+        data-hx-target="#notifications"
+        data-hx-swap="beforeend"
+        data-hx-disabled-elt="this"
+        data-hx-confirm="Reboot {{instance.generic.alias.as_deref().unwrap_or("unnamed")}} ({{instance.generic.uuid}})? Graceful shutdown may force a halt after timeout. Application readiness is not checked."
+        class="btn btn-amber">Reboot</button>
+      <button
         data-hx-post="/instances/{{instance.generic.uuid}}/stop"
         data-hx-target="#notifications"
         data-hx-swap="beforeend"

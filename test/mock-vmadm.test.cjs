@@ -78,3 +78,19 @@ test('imgadm executable lists isolated fixture images through its shebang', asyn
   const result = await runFile(script, ['list', '-j'], { timeout: 10000 })
   assert.deepEqual(JSON.parse(result.stdout), [image])
 })
+
+test('reboot preserves running VM configuration and rejects stopped VMs', async (t) => {
+  const f = await fixture(t)
+  const uuid = '00000000-0000-0000-0000-000000000003'
+  const path = join(f.root, 'data/db/vm', `${uuid}.json`)
+  await writeFile(path, JSON.stringify({ uuid, brand: 'joyent', state: 'running', alias: 'keep', boot_timestamp: 'old' }))
+  await f.run('reboot', uuid)
+  const vm = JSON.parse((await f.run('get', uuid)).stdout)
+  assert.equal(vm.alias, 'keep')
+  assert.equal(vm.state, 'running')
+  assert.notEqual(vm.boot_timestamp, 'old')
+  vm.state = 'stopped'
+  await writeFile(path, JSON.stringify(vm))
+  await assert.rejects(f.run('reboot', uuid), /not running/)
+  assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), vm)
+})

@@ -592,3 +592,145 @@ async fn failed_mutations_release_vm_ownership() {
     }
     server.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn reboot_requires_auth_running_state_and_reports_observed_state() {
+    let fixture = Fixture::new();
+    fixture.script("vmadm", &format!(
+        "case \"$1\" in get) printf '%s' '{{\"uuid\":\"{ID}\",\"state\":\"running\"}}';; reboot) :;; *) exit 9;; esac"
+    ));
+    let context = fixture.context();
+    let mutations = context.mutations.clone();
+    let (server, _) = serve(context);
+    let path = format!("/instance/{ID}/reboot");
+    let good = format!("Bearer {TOKEN}");
+    for credentials in
+        [vec![], vec!["Bearer wrong"], vec![good.as_str(), good.as_str()]]
+    {
+        assert_eq!(
+            request(server.local_addr(), Method::POST, &path, "", &credentials)
+                .await
+                .0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    assert!(!fixture.root.join("calls").exists());
+    let guard = mutations.acquire(ID.parse().unwrap()).unwrap();
+    assert_eq!(
+        request(server.local_addr(), Method::POST, &path, "", &[&good]).await.0,
+        StatusCode::CONFLICT
+    );
+    assert!(!fixture.root.join("calls").exists());
+    drop(guard);
+    let (status, body) =
+        request(server.local_addr(), Method::POST, &path, "", &[&good]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+        serde_json::json!({"state":"running"})
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("calls")).unwrap().lines().count(),
+        3
+    );
+    server.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn reboot_rejects_stopped_and_transitional_states_without_mutation() {
+    for state in ["stopped", "provisioning", "stopping"] {
+        let fixture = Fixture::new();
+        fixture.script("vmadm", &format!(
+            "case \"$1\" in get) printf '%s' '{{\"uuid\":\"{ID}\",\"state\":\"{state}\"}}';; *) exit 9;; esac"
+        ));
+        let (server, _) = serve(fixture.context());
+        assert_eq!(
+            request(
+                server.local_addr(),
+                Method::POST,
+                &format!("/instance/{ID}/reboot"),
+                "",
+                &[&format!("Bearer {TOKEN}")]
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            fs::read_to_string(fixture.root.join("calls"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+        server.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn reboot_reports_native_failure_and_does_not_retry_or_force() {
+    let fixture = Fixture::new();
+    fixture.script("vmadm", &format!(
+        "case \"$1\" in get) printf '%s' '{{\"uuid\":\"{ID}\",\"state\":\"running\"}}';; reboot) printf 'guest refused shutdown' >&2; exit 1;; *) exit 9;; esac"
+    ));
+    let (server, _) = serve(fixture.context());
+    let (status, body) = request(
+        server.local_addr(),
+        Method::POST,
+        &format!("/instance/{ID}/reboot"),
+        "",
+        &[&format!("Bearer {TOKEN}")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("guest refused shutdown"));
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("calls")).unwrap().lines().count(),
+        2
+    );
+    server.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn reboot_reports_actual_post_state_and_uncertain_readback_without_retry()
+{
+    for readback_failure in [false, true] {
+        let fixture = Fixture::new();
+        let marker = fixture.root.join("rebooted");
+        let after = if readback_failure {
+            "exit 1".to_string()
+        } else {
+            format!("printf '%s' '{{\"uuid\":\"{ID}\",\"state\":\"stopped\"}}'")
+        };
+        fixture.script("vmadm", &format!(
+            "case \"$1\" in get) if test -f '{}'; then {after}; else printf '%s' '{{\"uuid\":\"{ID}\",\"state\":\"running\"}}'; fi;; reboot) touch '{}';; *) exit 9;; esac",
+            marker.display(), marker.display()
+        ));
+        let (server, _) = serve(fixture.context());
+        let (status, body) = request(
+            server.local_addr(),
+            Method::POST,
+            &format!("/instance/{ID}/reboot"),
+            "",
+            &[&format!("Bearer {TOKEN}")],
+        )
+        .await;
+        if readback_failure {
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        } else {
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+                serde_json::json!({"state":"stopped"})
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(fixture.root.join("calls"))
+                .unwrap()
+                .lines()
+                .count(),
+            3
+        );
+        server.close().await.unwrap();
+    }
+}
