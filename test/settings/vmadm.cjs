@@ -24,6 +24,7 @@ function validate (payload, brand) {
     if (field === 'autoboot' && typeof value === 'boolean') continue
     if ((field === 'cpu_cap' || field === 'cpu_shares') && Number.isSafeInteger(value) && value >= 0) continue
     if (['max_physical_memory', 'max_locked_memory', 'max_swap', 'quota'].includes(field) && ['joyent', 'joyent-minimal', 'builder', 'lx'].includes(brand) && Number.isSafeInteger(value) && value >= 0) continue
+    if (['ram', 'vcpus'].includes(field) && ['bhyve', 'kvm'].includes(brand) && Number.isSafeInteger(value) && value > 0) continue
     fail(`Unsupported or incorrectly typed update property: ${field}`)
   }
 }

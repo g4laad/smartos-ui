@@ -22,6 +22,8 @@ pub struct SettingsValues {
     pub max_locked_memory: Option<u64>,
     pub max_swap: Option<u64>,
     pub quota: Option<u64>,
+    pub ram: Option<u64>,
+    pub vcpus: Option<u64>,
 }
 
 impl SettingsValues {
@@ -54,6 +56,10 @@ impl SettingsValues {
             quota: (self.quota != desired.quota)
                 .then_some(desired.quota)
                 .flatten(),
+            ram: (self.ram != desired.ram).then_some(desired.ram).flatten(),
+            vcpus: (self.vcpus != desired.vcpus)
+                .then_some(desired.vcpus)
+                .flatten(),
         }
     }
 }
@@ -81,6 +87,10 @@ impl SettingsConfig {
             self.brand.as_str(),
             "joyent" | "joyent-minimal" | "builder" | "lx"
         )
+    }
+
+    pub fn supports_hvm_settings(&self) -> bool {
+        matches!(self.brand.as_str(), "bhyve" | "kvm")
     }
 }
 
@@ -112,6 +122,10 @@ pub struct SettingsPatch {
     pub max_swap: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ram: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vcpus: Option<u64>,
 }
 
 impl SettingsPatch {
@@ -121,6 +135,7 @@ impl SettingsPatch {
             && self.cpu_cap.is_none()
             && self.cpu_shares.is_none()
             && !self.has_os_changes()
+            && !self.has_hvm_changes()
     }
 
     pub fn has_os_changes(&self) -> bool {
@@ -128,6 +143,10 @@ impl SettingsPatch {
             || self.max_locked_memory.is_some()
             || self.max_swap.is_some()
             || self.quota.is_some()
+    }
+
+    pub fn has_hvm_changes(&self) -> bool {
+        self.ram.is_some() || self.vcpus.is_some()
     }
 
     pub fn apply_to(&self, current: &SettingsValues) -> SettingsValues {
@@ -144,6 +163,8 @@ impl SettingsPatch {
                 .or(current.max_locked_memory),
             max_swap: self.max_swap.or(current.max_swap),
             quota: self.quota.or(current.quota),
+            ram: self.ram.or(current.ram),
+            vcpus: self.vcpus.or(current.vcpus),
         }
     }
 }
@@ -179,7 +200,7 @@ mod tests {
 
     #[test]
     fn patch_rejects_non_allowlisted_native_properties() {
-        for field in ["customer_metadata", "brand", "ram", "disks"] {
+        for field in ["customer_metadata", "brand", "disks"] {
             let json = format!("{{\"{field}\":42}}");
             assert!(serde_json::from_str::<SettingsPatch>(&json).is_err());
         }

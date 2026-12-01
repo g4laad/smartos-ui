@@ -31,6 +31,8 @@ struct NativeConfig {
     max_locked_memory: Option<u64>,
     max_swap: Option<u64>,
     quota: Option<u64>,
+    ram: Option<u64>,
+    vcpus: Option<u64>,
 }
 
 async fn read_settings(
@@ -76,6 +78,8 @@ async fn read_settings(
             max_locked_memory: native.max_locked_memory,
             max_swap: native.max_swap,
             quota: native.quota,
+            ram: native.ram,
+            vcpus: native.vcpus,
         },
     };
     // A canonical, non-secret expected baseline; not an authorization credential.
@@ -109,6 +113,17 @@ async fn prepare(
     let changes = before.config.values.changes_to(&after);
     if changes.has_os_changes() && !before.config.supports_os_settings() {
         return Err(to_bad_request("OS-zone memory and quota settings are not supported for this brand."));
+    }
+    if changes.has_hvm_changes() {
+        if !before.config.supports_hvm_settings() {
+            return Err(to_bad_request(
+                "Guest RAM and vCPUs can only be edited for bhyve/KVM.",
+            ));
+        }
+        if before.config.state != "stopped" {
+            return Err(HttpError::for_client_error(None, StatusCode::CONFLICT,
+                "Stop the VM before changing guest RAM or vCPUs. No automatic restart is performed.".into()));
+        }
     }
     if let Some(quota) = changes.quota {
         let current = before.config.values.quota.ok_or_else(|| {

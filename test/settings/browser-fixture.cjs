@@ -38,6 +38,28 @@ try {
     customer_metadata: { root_pw: 'SETTINGS_FIXTURE_SECRET_MUST_NOT_ROUNDTRIP' },
     internal_metadata: { password: 'SETTINGS_FIXTURE_INTERNAL_SECRET' }
   }))
+  const osVM = JSON.parse(fs.readFileSync(path.join(root, 'data/db/vm', `${uuid}.json`), 'utf8'))
+  for (const [suffix, brand] of [['502', 'bhyve'], ['503', 'kvm']]) {
+    const id = `00000000-0000-0000-0000-000000000${suffix}`
+    fs.writeFileSync(path.join(root, 'data/db/vm', `${id}.json`), JSON.stringify({
+      ...osVM,
+      uuid: id,
+      brand,
+      alias: `settings-${brand}-owned`,
+      state: 'stopped',
+      hvm: true,
+      ram: 512,
+      vcpus: 1,
+      disks: [],
+      com1: '/dev/zconsole',
+      com2: 'socket,/tmp/vm.ttyb',
+      zlog_mode: 'g--',
+      zlog_name: 'platform.log',
+      image_uuid: '00000000-0000-0000-0000-000000000102',
+      zfs_filesystem: `zones/${id}`,
+      zonepath: `/zones/${id}`
+    }))
+  }
   // Use one database for the native settings fixture and the real vminfod mock.
   fs.symlinkSync(path.join(root, 'data/db/vm'), path.join(root, 'vm'), 'dir')
   fs.copyFileSync(path.join(__dirname, 'vmadm.cjs'), path.join(root, 'mock/vmadm.settings'))

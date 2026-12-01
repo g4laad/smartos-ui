@@ -112,3 +112,16 @@ test('OS memory updates preserve omitted limits and HVM rejects OS fields', asyn
   await assert.rejects(f.command(['validate', 'update', 'bhyve'], { quota: 20 }))
   await assert.rejects(f.command(['validate', 'update', 'lx'], { max_swap: 1.5 }))
 })
+
+test('HVM resources validate for bhyve/KVM and do not accept OS brands or fractional CPUs', async t => {
+  for (const brand of ['bhyve', 'kvm']) {
+    const f = await fixture(t, brand)
+    await f.command(['validate', 'update', brand], { ram: 1024, vcpus: 2 })
+    await f.command(['update', ID], { ram: 1024, vcpus: 2 })
+    assert.equal((await f.get()).ram, 1024)
+    assert.equal((await f.get()).vcpus, 2)
+    await assert.rejects(f.command(['validate', 'update', brand], { vcpus: 1.5 }))
+  }
+  const f = await fixture(t)
+  await assert.rejects(f.command(['validate', 'update', 'lx'], { ram: 1024 }))
+})

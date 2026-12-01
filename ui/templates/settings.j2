@@ -69,6 +69,15 @@
             <div><label for="settings-quota" class="block">Zone filesystem quota (GiB; 0 = unlimited)</label><input id="settings-quota" name="quota" type="number" min="0" step="1" value="{{quota}}" class="bg-white/5 rounded border border-white/10 p-2 w-full"></div>
           </fieldset>
         {% endif %}
+        {% if snapshot.config.supports_hvm_settings() %}
+          <fieldset class="space-y-4">
+            <legend class="text-lg">HVM guest resources</legend>
+            <p>Stop this VM before changing guest RAM or vCPUs. Changes do not start or reboot it; use the normal Start action afterward. RAM is guest capacity, not host memory overhead or a capacity reservation.</p>
+            {% if snapshot.config.state != "stopped" %}<p role="status">Guest resource editing is disabled until the VM is stopped.</p>{% endif %}
+            <div><label for="settings-ram" class="block">Guest RAM (MiB)</label><input id="settings-ram" name="ram" type="number" min="1" step="1" value="{{ram}}" {% if snapshot.config.state != "stopped" %}disabled{% endif %} class="bg-white/5 rounded border border-white/10 p-2 w-full"></div>
+            <div><label for="settings-vcpus" class="block">Guest vCPUs (count)</label><input id="settings-vcpus" name="vcpus" type="number" min="1" step="1" value="{{vcpus}}" {% if snapshot.config.state != "stopped" %}disabled{% endif %} class="bg-white/5 rounded border border-white/10 p-2 w-full"></div>
+          </fieldset>
+        {% endif %}
         <button type="submit" class="btn btn-primary">Preview changes</button>
       </form>
     {% endif %}
@@ -91,8 +100,15 @@
               <tr><th>Swap limit (MiB)</th><td>{% if let Some(v) = preview.before.config.values.max_swap %}{{v}}{% else %}Unavailable{% endif %}</td><td>{% if let Some(v) = preview.after.max_swap %}{{v}}{% else %}Unavailable{% endif %}</td></tr>
               <tr><th>Zone filesystem quota (GiB; 0 = unlimited)</th><td>{% if let Some(v) = preview.before.config.values.quota %}{{v}}{% else %}Unavailable{% endif %}</td><td>{% if let Some(v) = preview.after.quota %}{{v}}{% else %}Unavailable{% endif %}</td></tr>
             {% endif %}
+            {% if preview.before.config.supports_hvm_settings() %}
+              <tr><th>Guest RAM (MiB)</th><td>{% if let Some(v) = preview.before.config.values.ram %}{{v}}{% else %}Unavailable{% endif %}</td><td>{% if let Some(v) = preview.after.ram %}{{v}}{% else %}Unavailable{% endif %}</td></tr>
+              <tr><th>Guest vCPUs (count)</th><td>{% if let Some(v) = preview.before.config.values.vcpus %}{{v}}{% else %}Unavailable{% endif %}</td><td>{% if let Some(v) = preview.after.vcpus %}{{v}}{% else %}Unavailable{% endif %}</td></tr>
+            {% endif %}
           </tbody>
         </table>
+        {% if preview.before.config.supports_hvm_settings() %}
+          <p>Guest resources take effect at the next start. No automatic start is performed.</p>
+        {% endif %}
         <p class="whitespace-pre-wrap">{{preview.validation_message}}</p>
         {% if !preview.changes.is_empty() %}
           <form method="post" action="/instances/{{id}}/settings"
@@ -106,6 +122,8 @@
             <input type="hidden" name="max_locked_memory" value="{{max_locked_memory}}">
             <input type="hidden" name="max_swap" value="{{max_swap}}">
             <input type="hidden" name="quota" value="{{quota}}">
+            <input type="hidden" name="ram" value="{{ram}}">
+            <input type="hidden" name="vcpus" value="{{vcpus}}">
             <p class="mb-4">Apply only the changes shown above. The executor checks this baseline and validates against the actual brand again before updating.</p>
             <button type="submit" class="btn btn-primary">Apply settings</button>
           </form>

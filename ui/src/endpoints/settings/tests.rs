@@ -46,6 +46,7 @@ impl Fixture {
                 max_locked_memory: Some(128),
                 max_swap: Some(512),
                 quota: Some(12),
+                ..SettingsValues::default()
             }),
             calls: Vec::new(),
             validation_error: false,
@@ -416,5 +417,65 @@ async fn os_form_is_brand_gated_and_invalid_numbers_do_not_reach_executor() {
         .unwrap();
     assert!(!html.contains("id=\"settings-physical\""));
     assert!(!html.contains("id=\"settings-quota\""));
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn hvm_form_exposes_stopped_guest_capacity_and_disables_running_edits() {
+    let fixture = Fixture::new().await;
+    for brand in ["bhyve", "kvm"] {
+        {
+            let mut state = fixture.state.lock().unwrap();
+            state.current.config.brand = brand.into();
+            state.current.config.state = "stopped".into();
+            state.current.config.values.ram = Some(512);
+            state.current.config.values.vcpus = Some(1);
+            state.current.token =
+                serde_json::to_string(&state.current.config).unwrap();
+        }
+        let html = fixture
+            .ui
+            .get(&format!("/instances/{ID}/settings"))
+            .await
+            .text()
+            .await
+            .unwrap();
+        assert!(html.contains("Guest RAM (MiB)"));
+        assert!(!html.contains("id=\"settings-quota\""));
+        let form =
+            format!("{}&ram=1024&vcpus=2", fixture.form("original", true));
+        let html = fixture
+            .ui
+            .post(&format!("/instances/{ID}/settings/preview"), &form)
+            .await
+            .text()
+            .await
+            .unwrap();
+        assert!(html.contains("Guest vCPUs (count)"));
+        assert!(html.contains("value=\"1024\""));
+        assert_eq!(
+            fixture.state.lock().unwrap().calls.last().unwrap().1["changes"],
+            json!({"ram":1024,"vcpus":2})
+        );
+        fixture.state.lock().unwrap().current.config.state = "running".into();
+        let html = fixture
+            .ui
+            .get(&format!("/instances/{ID}/settings"))
+            .await
+            .text()
+            .await
+            .unwrap();
+        assert!(html.contains("disabled until the VM is stopped"));
+        for id in ["settings-ram", "settings-vcpus"] {
+            let input = html
+                .split(&format!("id=\"{id}\""))
+                .nth(1)
+                .unwrap()
+                .split('>')
+                .next()
+                .unwrap();
+            assert!(input.contains("disabled"));
+        }
+    }
     fixture.close().await;
 }

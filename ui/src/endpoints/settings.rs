@@ -34,6 +34,8 @@ struct SettingsTemplate {
     max_locked_memory: String,
     max_swap: String,
     quota: String,
+    ram: String,
+    vcpus: String,
     message: Option<String>,
     error: Option<String>,
 }
@@ -53,6 +55,8 @@ impl SettingsTemplate {
             max_locked_memory: String::new(),
             max_swap: String::new(),
             quota: String::new(),
+            ram: String::new(),
+            vcpus: String::new(),
             message: None,
             error: None,
         }
@@ -79,6 +83,8 @@ impl SettingsTemplate {
         self.max_swap =
             values.max_swap.map(|v| v.to_string()).unwrap_or_default();
         self.quota = values.quota.map(|v| v.to_string()).unwrap_or_default();
+        self.ram = values.ram.map(|v| v.to_string()).unwrap_or_default();
+        self.vcpus = values.vcpus.map(|v| v.to_string()).unwrap_or_default();
     }
 
     fn render_response(&self) -> Result<Response<Body>, HttpError> {
@@ -108,6 +114,10 @@ pub struct SettingsForm {
     max_swap: String,
     #[serde(default)]
     quota: String,
+    #[serde(default)]
+    ram: String,
+    #[serde(default)]
+    vcpus: String,
 }
 
 impl SettingsForm {
@@ -159,6 +169,16 @@ impl SettingsForm {
                 &self.quota,
                 baseline.values.quota,
                 "Quota (GiB)",
+            )?,
+            ram: parse_setting_input(
+                &self.ram,
+                baseline.values.ram,
+                "Guest RAM (MiB)",
+            )?,
+            vcpus: parse_setting_input(
+                &self.vcpus,
+                baseline.values.vcpus,
+                "Guest vCPUs",
             )?,
         };
         Ok(SettingsRequest {

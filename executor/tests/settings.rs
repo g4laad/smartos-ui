@@ -323,7 +323,7 @@ async fn stale_edits_cover_both_editable_fields_and_native_brand_and_state() {
 async fn unknown_and_wrongly_typed_fields_never_reach_native_commands() {
     let fixture = Fixture::new();
     for changes in [
-        json!({"ram":1024}),
+        json!({"disks":[]}),
         json!({"customer_metadata":{"root_pw":"secret"}}),
         json!({"autoboot":"false"}),
         json!({"alias":12}),
@@ -696,5 +696,140 @@ async fn partial_memory_update_preserves_other_limits_and_surfaces_native_reject
     );
     assert_eq!(fixture.vm(ID)["max_locked_memory"], 128);
     assert_eq!(fixture.vm(ID)["max_swap"], 512);
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn stopped_hvm_resource_update_preserves_disks_and_does_not_start_guest()
+{
+    for brand in ["bhyve", "kvm"] {
+        let fixture = Fixture::new();
+        let mut vm = fixture.vm(ID);
+        vm["brand"] = json!(brand);
+        vm["state"] = json!("stopped");
+        vm["ram"] = json!(512);
+        vm["vcpus"] = json!(1);
+        vm["disks"] =
+            json!([{"path":"/dev/zvol/rdsk/tank/disk0","size":20480}]);
+        fixture.write_vm(ID, vm.clone());
+        let snapshot = fixture.snapshot().await;
+        let body = json!({"expected_token":snapshot["token"],"changes":{"ram":1024,"vcpus":2}});
+        assert_eq!(
+            fixture
+                .request(Method::POST, "/preview", body.clone(), true)
+                .await
+                .0,
+            StatusCode::OK
+        );
+        assert_eq!(fixture.vm(ID), vm);
+        let (status, result) =
+            fixture.request(Method::POST, "", body, true).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(result["current"]["config"]["state"], "stopped");
+        assert_eq!(result["current"]["config"]["values"]["ram"], 1024);
+        assert_eq!(fixture.vm(ID)["vcpus"], 2);
+        assert_eq!(fixture.vm(ID)["disks"], vm["disks"]);
+        assert_eq!(
+            fixture.vm(ID)["max_physical_memory"],
+            vm["max_physical_memory"]
+        );
+        let calls = fixture.calls();
+        assert_eq!(
+            calls.iter().find(|c| c["args"][0] == "update").unwrap()["input"],
+            json!({"ram":1024,"vcpus":2})
+        );
+        assert!(!calls
+            .iter()
+            .any(|c| c["args"][0] == "start" || c["args"][0] == "reboot"));
+        fixture.close().await;
+    }
+}
+
+#[tokio::test]
+async fn hvm_resource_changes_require_stopped_state_on_preview_and_apply() {
+    for state in ["running", "provisioning", "stopping", "down"] {
+        let fixture = Fixture::new();
+        let mut vm = fixture.vm(ID);
+        vm["brand"] = json!("bhyve");
+        vm["state"] = json!(state);
+        vm["ram"] = json!(512);
+        vm["vcpus"] = json!(1);
+        fixture.write_vm(ID, vm.clone());
+        let snapshot = fixture.snapshot().await;
+        for suffix in ["/preview", ""] {
+            assert_eq!(fixture.request(Method::POST,suffix,json!({
+                "expected_token":snapshot["token"],"changes":{"ram":1024}
+            }),true).await.0,StatusCode::CONFLICT);
+        }
+        assert_eq!(fixture.vm(ID), vm);
+        assert!(!fixture
+            .calls()
+            .iter()
+            .any(|c| c["args"][0] == "validate" || c["args"][0] == "update"));
+        // An unchanged RAM value must not prevent unrelated live alias editing.
+        assert_eq!(fixture.request(Method::POST,"",json!({
+            "expected_token":snapshot["token"],"changes":{"alias":"rename","ram":512}
+        }),true).await.0,StatusCode::OK);
+        fixture.close().await;
+    }
+}
+
+#[tokio::test]
+async fn hvm_resource_edits_reject_os_brands_stale_state_and_invalid_numbers() {
+    let fixture = Fixture::new();
+    let snapshot = fixture.snapshot().await;
+    assert_eq!(
+        fixture
+            .request(
+                Method::POST,
+                "",
+                json!({
+                    "expected_token":snapshot["token"],"changes":{"ram":1024}
+                }),
+                true
+            )
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    let mut vm = fixture.vm(ID);
+    vm["brand"] = json!("kvm");
+    vm["state"] = json!("stopped");
+    vm["ram"] = json!(512);
+    vm["vcpus"] = json!(1);
+    fixture.write_vm(ID, vm);
+    for field in ["ram", "vcpus", "state"] {
+        let snapshot = fixture.snapshot().await;
+        let mut vm = fixture.vm(ID);
+        let original = vm.clone();
+        vm[field] = if field == "state" { json!("running") } else { json!(4) };
+        fixture.write_vm(ID, vm);
+        assert_eq!(fixture.request(Method::POST,"",json!({
+            "expected_token":snapshot["token"],"changes":{"ram":2048}
+        }),true).await.0,StatusCode::CONFLICT);
+        fixture.write_vm(ID, original);
+    }
+    let snapshot = fixture.snapshot().await;
+    for value in [json!(-1), json!(1.5), json!("2"), json!(0)] {
+        assert_eq!(fixture.request(Method::POST,"",json!({
+            "expected_token":snapshot["token"],"changes":{"vcpus":value}
+        }),true).await.0,StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(fixture.vm(ID)["vcpus"], 1);
+    assert_eq!(
+        fixture
+            .request(
+                Method::POST,
+                "",
+                json!({
+                    "expected_token":snapshot["token"],"changes":{"ram":1024}
+                }),
+                true
+            )
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(fixture.vm(ID)["vcpus"], 1);
     fixture.close().await;
 }
