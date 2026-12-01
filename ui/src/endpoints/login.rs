@@ -5,7 +5,7 @@
  */
 
 /*
- * Copyright 2024 MNX Cloud, Inc.
+ * Copyright 2026 MNX Cloud, Inc.
  */
 
 use crate::{endpoints::Context, session};
@@ -64,10 +64,21 @@ pub async fn post_index(
         .map_err(to_internal_error)?;
     if user == ctx.context().config.login_user && authed {
         try_join!(
-            ctx.context().vminfod.get_instances(),
-            ctx.context().executor.get_images(&ctx.log),
-        )
-        .map_err(to_internal_error)?;
+            async {
+                ctx.context()
+                    .vminfod
+                    .get_instances()
+                    .await
+                    .map_err(to_internal_error)
+            },
+            async {
+                ctx.context()
+                    .executor
+                    .get_images(&ctx.log)
+                    .await
+                    .map_err(to_internal_error)
+            },
+        )?;
         return session::create(&ctx, user);
     }
     let login = LoginTemplate {

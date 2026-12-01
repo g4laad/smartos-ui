@@ -155,10 +155,10 @@ impl ExecutorClient {
     pub async fn get_images(
         &self,
         log: &Logger,
-    ) -> Result<Vec<Image>, reqwest::Error> {
+    ) -> Result<Vec<Image>, RequestError> {
         let response =
             self.get("image").send().await?.error_for_status()?.text().await?;
-        Ok(Image::deserialize_list(response.as_str(), log))
+        Ok(Image::deserialize_list(response.as_str(), log)?)
     }
 
     pub async fn get_image(&self, id: &Uuid) -> Result<Image, reqwest::Error> {
@@ -185,10 +185,10 @@ impl ExecutorClient {
     pub async fn get_available_images(
         &self,
         log: &Logger,
-    ) -> Result<Vec<Image>, reqwest::Error> {
+    ) -> Result<Vec<Image>, RequestError> {
         let response =
             self.get("avail").send().await?.error_for_status()?.text().await?;
-        Ok(Image::deserialize_list(response.as_str(), log))
+        Ok(Image::deserialize_list(response.as_str(), log)?)
     }
 
     pub async fn delete_image(&self, id: &Uuid) -> Result<(), reqwest::Error> {

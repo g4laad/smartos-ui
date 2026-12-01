@@ -5,7 +5,7 @@
  */
 
 /*
- * Copyright 2025 MNX Cloud, Inc.
+ * Copyright 2026 MNX Cloud, Inc.
  */
 
 use crate::instance::Brand;
@@ -328,9 +328,7 @@ impl Image {
         // If the image specifies a brand requirement
         if let Some(requirements) = &self.manifest.requirements {
             if let Some(image_brand) = &requirements.brand {
-                if image_brand == brand {
-                    return true;
-                }
+                return image_brand == brand;
             }
         }
         match &self.manifest.r#type {
@@ -365,20 +363,23 @@ impl Image {
 
     /// Deserializes each image in a list of images individually so that
     /// images from external sources, which don't strictly follow the IMGAPI
-    /// format won't cause issues elsewhere.
-    pub fn deserialize_list(list: &str, log: &Logger) -> Vec<Image> {
+    /// format won't cause issues elsewhere. Invalid list envelopes return an
+    /// error instead of being treated as an empty inventory.
+    pub fn deserialize_list(
+        list: &str,
+        log: &Logger,
+    ) -> Result<Vec<Image>, serde_json::Error> {
+        let values: Vec<Value> = serde_json::from_str(list)?;
         let mut images: Vec<Image> = Vec::new();
-        let mut values: Vec<Value> =
-            serde_json::from_str(list).unwrap_or(Vec::new());
-        for value in values.drain(..) {
+        for value in values {
             match serde_json::from_value(value) {
                 Ok(image) => images.push(image),
                 Err(err) => {
-                    warn!(log, "Failed to serialize manifest: {:?}", err);
+                    warn!(log, "Failed to deserialize manifest: {:?}", err);
                 }
             }
         }
-        images
+        Ok(images)
     }
 }
 
