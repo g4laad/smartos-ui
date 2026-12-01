@@ -5,7 +5,7 @@
  */
 
 /*
- * Copyright 2024 MNX Cloud, Inc.
+ * Copyright 2026 MNX Cloud, Inc.
  */
 
 import { $, $$ } from './global'
@@ -17,16 +17,12 @@ import {
   oneDark
 } from './codemirror.mjs'
 
+const viewers = new WeakMap()
+
 // Setup a read-only CodeMirror instance for JSON viewing
 export const setupJSONViewer = () => {
   $$('.json-viewer').forEach($element => {
-    const extensions = [
-      basicSetup,
-      json(),
-      oneDark,
-      EditorState.readOnly.of(true)
-    ]
-    const editor = new EditorView({ extensions, parent: $element })
+    if (viewers.has($element)) return
 
     // Parse the JSON so we can print it formatted
     let text = $($element.dataset.content).value
@@ -36,12 +32,28 @@ export const setupJSONViewer = () => {
       window.alert('Failed parsing JSON')
     }
 
-    editor.dispatch({
-      changes: {
-        from: 0,
-        to: editor.state.doc.length,
-        insert: text
-      }
-    })
+    viewers.set($element, new EditorView({
+      doc: text,
+      extensions: [
+        basicSetup,
+        json(),
+        oneDark,
+        EditorState.readOnly.of(true)
+      ],
+      parent: $element
+    }))
   })
+}
+
+export const cleanupJSONViewer = element => {
+  if (element.nodeType !== window.Node.ELEMENT_NODE) return
+  const hosts = []
+  if (element.matches('.json-viewer')) hosts.push(element)
+  hosts.push(...element.querySelectorAll('.json-viewer'))
+  for (const host of hosts) {
+    const editor = viewers.get(host)
+    if (!editor) continue
+    editor.destroy()
+    viewers.delete(host)
+  }
 }

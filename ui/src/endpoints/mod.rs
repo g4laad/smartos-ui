@@ -148,6 +148,7 @@ pub fn api_description() -> Result<dropshot::ApiDescription<Context>, String> {
     api.register(instances::stop_by_id)?;
     api.register(instances::start_by_id)?;
     api.register(instances::get_provision)?;
+    api.register(instances::post_provision_form)?;
     api.register(instances::post_provision)?;
     api.register(instances::post_provision_validate)?;
     api.register(images::get_index)?;

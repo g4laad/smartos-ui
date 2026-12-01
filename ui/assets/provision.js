@@ -5,11 +5,11 @@
  */
 
 /*
- * Copyright 2024 MNX Cloud, Inc.
+ * Copyright 2026 MNX Cloud, Inc.
  */
 
-import { $ } from './global'
 import { v4 as uuidv4 } from 'uuid'
+import { mergeProperties } from './provision-payload.js'
 import {
   EditorView,
   EditorState,
@@ -18,8 +18,11 @@ import {
   oneDark
 } from './codemirror.mjs'
 
-// HTMLX needs access to the editors
-window.editors = {}
+const rootSelector = '#content[data-provision-root]'
+const provisioningStates = new WeakMap()
+
+// Keep the current root's editors available to HTMX and browser integrations.
+window.editors = window.editors || {}
 
 // Ensure an input can't be lower than it's minimium
 window.inputBoundToMin = ($element) => {
@@ -37,7 +40,7 @@ window.inputBoundToMin = ($element) => {
  * vCPUs. If CPU Cap has a value, set it to at least the value of vCPUs.
  */
 window.vCpuOnChange = ($element) => {
-  const $cpuCap = $('[name=cpu_cap')
+  const $cpuCap = $element.closest('form').querySelector('[name=cpu_cap]')
   const vCPUs = parseInt($element.value, 10)
 
   if (isNaN(vCPUs)) {
@@ -50,7 +53,7 @@ window.vCpuOnChange = ($element) => {
     $cpuCap.value = cpuCapValue
   } else {
     const cpuCap = parseInt($cpuCap.value, 10)
-    if (!isNaN(cpuCap) || cpuCap < cpuCapValue) {
+    if (isNaN(cpuCap) || cpuCap < cpuCapValue) {
       $cpuCap.value = cpuCapValue
     }
   }
@@ -113,19 +116,16 @@ function encodeFormParameters ($targets, props = {}) {
  * needed, merge it with the additional properties tab and then write the
  * resulting object to the final properties JSON editor.
  */
-window.updateEditors = () => {
-  const editors = window.editors
-  const $form = $('#content form')
-  let final = {}
-  let additional = {}
-  const $targets = $form.querySelectorAll('[name]:not(.nicprop)')
-  const props = encodeFormParameters($targets)
-  const isHvm = (['bhyve', 'kvm'].indexOf(props.brand) !== -1)
+function assemblePayload (state) {
+  const { root, editors } = state
+  const $form = root.querySelector('form#provision')
+  const props = encodeFormParameters($form.querySelectorAll('[name]:not(.nicprop)'))
+  const isHvm = ['bhyve', 'kvm'].includes(props.brand)
   const nic = {}
-  const nicTag = $('[name=nic_tag').value
-  const $ipv4Setup = $('[name=ipv4_setup')
-  const $ipv6Setup = $('[name=ipv6_setup')
-  const $cpuCap = $('[name=cpu_cap')
+  const field = name => $form.querySelector(`[name=${name}]`)
+  const nicTag = field('nic_tag')?.value
+  const $ipv4Setup = field('ipv4_setup')
+  const $ipv6Setup = field('ipv6_setup')
 
   if (nicTag) {
     nic.nic_tag = nicTag
@@ -133,9 +133,9 @@ window.updateEditors = () => {
   }
 
   if (nicTag && $ipv4Setup && $ipv4Setup.value === 'static') {
-    let ip = $('[name=ipv4_ip').value.trim()
-    const gateway = $('[name=ipv4_gateway').value.trim()
-    const prefix = $('[name=ipv4_prefix').value.trim()
+    let ip = field('ipv4_ip').value.trim()
+    const gateway = field('ipv4_gateway').value.trim()
+    const prefix = field('ipv4_prefix').value.trim()
 
     if (ip) {
       if (prefix) {
@@ -152,8 +152,8 @@ window.updateEditors = () => {
   }
 
   if (nicTag && $ipv6Setup && $ipv6Setup.value === 'static') {
-    let ip = $('[name=ipv6_ip').value.trim()
-    const prefix = $('[name=ipv6_prefix').value.trim()
+    let ip = field('ipv6_ip').value.trim()
+    const prefix = field('ipv6_prefix').value.trim()
     if (ip) {
       if (prefix) {
         ip = `${ip}/${prefix}`
@@ -197,7 +197,7 @@ window.updateEditors = () => {
   }
 
   if (props.resolvers) {
-    const resolvers = $('[name=resolvers').value
+    const resolvers = field('resolvers').value
       .split(',')
       .filter(i => i)
       .map(i => i.trim())
@@ -206,7 +206,6 @@ window.updateEditors = () => {
 
   if (isHvm && props.vcpus && !props.cpu_cap) {
     props.cpu_cap = props.vcpus * 100
-    $cpuCap.value = props.cpu_cap
   }
 
   if (props.user_script) {
@@ -248,9 +247,8 @@ fi
   delete props.cloudinit_data
 
   if (props.root_pw) {
-    props.internal_metadata = {
-      root_pw: props.root_pw
-    }
+    props.internal_metadata = props.internal_metadata || {}
+    props.internal_metadata.root_pw = props.root_pw
     delete props.root_pw
   }
 
@@ -258,50 +256,16 @@ fi
     props.hostname = props.alias
   }
 
-  try {
-    const content = editors.additional.state.doc.toString()
-    if (content) {
-      additional = JSON.parse(content)
-      editors.additional.dispatch({
-        changes: {
-          from: 0,
-          to: editors.additional.state.doc.length,
-          insert: JSON.stringify(additional, null, 2)
-        }
-      })
-    } else {
-      editors.additional.dispatch({
-        changes: {
-          from: 0,
-          to: editors.additional.state.doc.length,
-          insert: '{}'
-        }
-      })
-    }
-    switch ($('#merge').value) {
-      case 'replace':
-        final = Object.assign({}, props, additional)
-        break
-      case 'ignore':
-        final = Object.assign({}, additional)
-        break
-      case 'extend':
-      default:
-        final = Object.assign({}, additional, props)
-        break
-    }
-  } catch (e) {
-    window.alert('Failed to serialize JSON in additional properties.')
-    console.error(e)
-    return false
+  const additionalText = editors.additional.state.doc.toString()
+  const additional = additionalText.trim() ? JSON.parse(additionalText) : {}
+  const final = mergeProperties(props, additional, root.querySelector('#merge').value)
+
+  if (!Object.prototype.hasOwnProperty.call(final, 'uuid')) {
+    state.generatedUuid = state.generatedUuid || uuidv4()
+    final.uuid = state.generatedUuid
   }
 
-  /*
-   * Only update the final properties editor if the final payload has actually
-   * changed. This prevents unecessary requests to validate the payload.
-   */
   const payload = JSON.stringify(final, null, 2)
-
   if (payload !== editors.final.state.doc.toString()) {
     editors.final.dispatch({
       changes: {
@@ -311,162 +275,247 @@ fi
       }
     })
   }
-
-  return true
-}
-
-window.getFinalEditor = () => {
-  window.updateEditors()
-  /*
-   * We need a UUID on the instance payload so we can keep track of it
-   * If the user didn't add one generate it here so we know what it is.
-   */
-  let payload = window.editors.final.state.doc.toString()
-  try {
-    const instancePayload = JSON.parse(payload)
-    if (!instancePayload.uuid) {
-      instancePayload.uuid = uuidv4()
-      payload = JSON.stringify(instancePayload)
-    }
-  } catch (e) {
-    console.error(e)
-    window.alert('Failed parsing final properties for instance.')
-    return
-  }
-
   return payload
 }
 
+function currentState () {
+  const root = document.querySelector(rootSelector)
+  return root && provisioningStates.get(root)
+}
+
+function getPayload (state) {
+  if (!state || !state.root.isConnected) return null
+  try {
+    return assemblePayload(state)
+  } catch {
+    invalidate(state)
+    window.alert('Failed assembling provisioning properties. Check Additional Properties JSON.')
+    return null
+  }
+}
+
+window.updateEditors = () => getPayload(currentState()) !== null
+window.getFinalEditor = () => getPayload(currentState())
 window.finalPropertiesChanged = () => {
-  const $validationResult = $('.validation')
-  if ($validationResult) {
-    $validationResult.remove()
-    toggleCreateButton(false)
+  const state = currentState()
+  if (state) invalidate(state)
+}
+
+function toggleCreateButton (state, validPayload) {
+  const button = state.root.querySelector('#create-button')
+  button.disabled = !validPayload
+  button.classList.toggle('btn-disabled', !validPayload)
+  button.title = validPayload ? '' : 'Properties not yet successfully validated.'
+}
+
+function clearValidation (state) {
+  state.validatedPayload = null
+  state.response = null
+  const active = state.activeValidation
+  state.activeValidation = null
+  toggleCreateButton(state, false)
+  state.root.querySelector('#validate-results').replaceChildren()
+  if (active) active.xhr.abort()
+}
+
+function invalidate (state) {
+  state.revision++
+  clearValidation(state)
+}
+
+function showTab (state, selected) {
+  for (const name of ['guided', 'additional', 'final']) {
+    state.root.querySelector(`#${name}-tab`).classList.toggle('hidden', name !== selected)
+    const button = state.root.querySelector(`#${name}-button`)
+    button.classList.toggle('active-editor-tab', name === selected)
+    button.classList.toggle('inactive-editor-tab', name !== selected)
   }
 }
 
-function toggleCreateButton (validPayload) {
-  const $createButton = $('#create-button')
-  if (validPayload) {
-    $createButton.disabled = false
-    $createButton.classList.remove('btn-disabled')
-    $createButton.title = ''
+function synchronizeVisibility (state) {
+  const image = state.root.querySelector('#provision [name=image_uuid]')
+  const brand = state.root.querySelector('#provision [name=brand]')
+  const available = !!(image?.value && brand?.value)
+  for (const id of ['additional-button', 'final-button', 'action-buttons']) {
+    state.root.querySelector(`#${id}`).classList.toggle('hidden', !available)
+  }
+  if (!available) showTab(state, 'guided')
+}
+
+function payloadAction (event) {
+  const button = event.detail.elt || event.target
+  if (!button.matches?.('#validate-button, #create-button')) return null
+  const root = button.closest(rootSelector)
+  if (!root) return null
+  const state = provisioningStates.get(root)
+  return { button, state }
+}
+
+// Payload requests share one assembly and validation gate, never inline hooks.
+document.body.addEventListener('htmx:configRequest', event => {
+  const action = payloadAction(event)
+  if (!action) return
+  const { button, state } = action
+  const payload = getPayload(state)
+  if (payload === null) {
+    event.preventDefault()
+    return
+  }
+  if (button.id === 'create-button') {
+    if (payload !== state.validatedPayload) {
+      event.preventDefault()
+      invalidate(state)
+      return
+    }
   } else {
-    $createButton.disabled = true
-    $createButton.classList.add('btn-disabled')
-    $createButton.title = 'Properties not yet successfully validated.'
+    clearValidation(state)
   }
-}
+  event.detail.parameters.payload = payload
+})
 
-document.body.addEventListener('validationResult', ({ detail: { valid } }) => {
-  toggleCreateButton(valid)
+document.body.addEventListener('htmx:beforeRequest', event => {
+  const action = payloadAction(event)
+  if (!action?.state || action.button.id !== 'validate-button') return
+  const { button, state } = action
+  const record = {
+    xhr: event.detail.xhr,
+    revision: state.revision,
+    payload: event.detail.requestConfig.parameters.payload
+  }
+  state.activeValidation = record
+
+  const ownsResponse = () => state.root.isConnected &&
+    provisioningStates.get(state.root) === state &&
+    state.activeValidation === record && state.revision === record.revision
+
+  // These listeners stay with the requesting button even after root removal.
+  // beforeSwap is too late: HTMX processes HX-Trigger before it.
+  const beforeOnLoad = event => {
+    if (event.detail.xhr !== record.xhr) return
+    if (!ownsResponse()) {
+      event.preventDefault()
+      return
+    }
+    state.response = record
+  }
+  const validationResult = event => {
+    if (!ownsResponse() || state.response !== record) return
+    const valid = event.detail.valid === true
+    state.validatedPayload = valid ? record.payload : null
+    toggleCreateButton(state, valid)
+  }
+  const afterRequest = event => {
+    if (event.detail.xhr !== record.xhr) return
+    if (state.activeValidation === record) state.activeValidation = null
+    if (state.response === record) state.response = null
+    button.removeEventListener('htmx:beforeOnLoad', beforeOnLoad)
+    button.removeEventListener('validationResult', validationResult)
+    button.removeEventListener('htmx:afterRequest', afterRequest)
+  }
+  button.addEventListener('htmx:beforeOnLoad', beforeOnLoad)
+  button.addEventListener('validationResult', validationResult)
+  button.addEventListener('htmx:afterRequest', afterRequest)
+})
+
+document.body.addEventListener('htmx:afterRequest', event => {
+  const action = payloadAction(event)
+  if (action?.state && action.button.id === 'create-button') {
+    toggleCreateButton(action.state, action.state.validatedPayload !== null)
+  }
 })
 
 export const setupProvisioningForm = () => {
-  const $guidedTab = $('#guided-tab')
-  const $additionalTab = $('#additional-tab')
-  const $finalTab = $('#final-tab')
-  const $guidedButton = $('#guided-button')
-  const $additionalButton = $('#additional-button')
-  const $finalButton = $('#final-button')
-  const $validateButton = $('#validate-button')
-  const $actionButtons = $('#action-buttons')
-  const $editorTabs = [$additionalTab, $finalTab]
-  const $tabs = [$guidedTab, ...$editorTabs]
-  const $buttons = [$guidedButton, $additionalButton, $finalButton]
-  const active = 'active-editor-tab'
-  const inactive = 'inactive-editor-tab'
-  const updateEditors = window.updateEditors
-  let editorsSetup = false
-
-  function clearStyle ($tabs, $buttons) {
-    $tabs.forEach($element => $element.classList.add('hidden'))
-    $buttons.forEach($element => {
-      $element.classList.remove(active)
-      $element.classList.add(inactive)
-    })
-  }
-
-  // Setup each CodeMirror editor
-  $editorTabs.forEach($tab => {
-    const editors = window.editors
-    const { name } = $tab.dataset
-    if ($tab.querySelector('.cm-editor')) {
-      editorsSetup = true
-      return
+  const root = document.querySelector(rootSelector)
+  if (!root) return
+  const form = root.querySelector('form#provision')
+  let state = provisioningStates.get(root)
+  if (state) {
+    if (state.form !== form) {
+      state.form = form
+      invalidate(state)
+      synchronizeVisibility(state)
     }
-    const parent = $tab.querySelector('.editor-wrapper')
-    const extensions = [basicSetup, json(), oneDark]
-    if ($tab.dataset.readOnly) {
-      extensions.push(EditorState.readOnly.of(true))
-      extensions.push(EditorView.updateListener.of(({ docChanged }) => {
-        if (docChanged) {
-          window.finalPropertiesChanged()
-        }
-      }))
-    }
-
-    editors[name] = new EditorView({
-      extensions,
-      parent
-    })
-  })
-
-  toggleCreateButton(false)
-
-  if (editorsSetup) {
-    // Don't need to re-create event handlers
     return
   }
 
-  $validateButton.addEventListener('click', () => {
-    const $validationResult = $('.validation')
-    if ($validationResult) {
-      $validationResult.remove()
-      toggleCreateButton(false)
-    }
-  })
+  state = {
+    root,
+    form,
+    revision: 0,
+    generatedUuid: null,
+    activeValidation: null,
+    response: null,
+    validatedPayload: null,
+    editors: {},
+    listeners: new AbortController()
+  }
+  provisioningStates.set(root, state)
 
-  $finalButton.addEventListener('click', () => {
-    if (updateEditors()) {
-      $validateButton.click()
-      clearStyle($tabs, $buttons)
-      $finalTab.classList.remove('hidden')
-      $finalButton.classList.remove(inactive)
-      $finalButton.classList.add(active)
-    }
-  })
+  for (const name of ['additional', 'final']) {
+    const extensions = [
+      basicSetup,
+      json(),
+      oneDark,
+      EditorView.updateListener.of(({ docChanged }) => {
+        if (docChanged) invalidate(state)
+      })
+    ]
+    if (name === 'final') extensions.push(EditorState.readOnly.of(true))
+    state.editors[name] = new EditorView({
+      doc: '{}',
+      extensions,
+      parent: root.querySelector(`#${name}-tab .editor-wrapper`)
+    })
+    window.editors[name] = state.editors[name]
+  }
 
-  $additionalButton.addEventListener('click', () => {
-    if (updateEditors()) {
-      clearStyle($tabs, $buttons)
-      $additionalTab.classList.remove('hidden')
-      $additionalButton.classList.remove(inactive)
-      $additionalButton.classList.add(active)
+  const options = { signal: state.listeners.signal }
+  const guidedChanged = event => {
+    if (event.target.closest('form#provision') || event.target.id === 'merge') {
+      invalidate(state)
+      synchronizeVisibility(state)
     }
-  })
+  }
+  root.addEventListener('input', guidedChanged, options)
+  root.addEventListener('change', guidedChanged, options)
+  root.addEventListener('submit', event => {
+    if (event.target.matches('form#provision')) event.preventDefault()
+  }, options)
+  root.addEventListener('click', event => {
+    const button = event.target.closest('#guided-button, #additional-button, #final-button')
+    if (!button) return
+    event.preventDefault()
+    if (getPayload(state) === null) return
+    const name = button.id.replace('-button', '')
+    showTab(state, name)
+    if (name === 'final') root.querySelector('#validate-button').click()
+  }, options)
 
-  $guidedButton.addEventListener('click', () => {
-    if (updateEditors()) {
-      clearStyle($tabs, $buttons)
-      $guidedTab.classList.remove('hidden')
-      $guidedButton.classList.remove(inactive)
-      $guidedButton.classList.add(active)
-    }
-  })
+  toggleCreateButton(state, false)
+  synchronizeVisibility(state)
+}
 
-  // Show/Hide major inputs and controls when an image_uuid is selected
-  $guidedTab.addEventListener('change', e => {
-    if (e.target.id === 'image_uuid') {
-      if (e.target.value) {
-        $additionalButton.classList.remove('hidden')
-        $finalButton.classList.remove('hidden')
-        $actionButtons.classList.remove('hidden')
-      } else {
-        $additionalButton.classList.add('hidden')
-        $finalButton.classList.add('hidden')
-        $actionButtons.classList.add('hidden')
-      }
+export const cleanupProvisioningForm = element => {
+  if (element.nodeType !== window.Node.ELEMENT_NODE) return
+  const roots = []
+  if (element.matches?.(rootSelector)) roots.push(element)
+  roots.push(...element.querySelectorAll(rootSelector))
+  for (const root of roots) {
+    const state = provisioningStates.get(root)
+    if (!state) continue
+    invalidate(state)
+    state.listeners.abort()
+    for (const [name, editor] of Object.entries(state.editors)) {
+      editor.destroy()
+      if (window.editors[name] === editor) delete window.editors[name]
     }
-  })
+    provisioningStates.delete(root)
+  }
+
+  // Replacing only the guided form must keep the sibling editors alive.
+  const root = element.closest?.(rootSelector)
+  const state = root && provisioningStates.get(root)
+  if (state && (element === state.form || element.contains(state.form))) {
+    invalidate(state)
+  }
 }

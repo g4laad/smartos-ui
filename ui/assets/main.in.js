@@ -10,8 +10,8 @@
 
 import htmx from 'htmx.org'
 import { $, $$ } from './global'
-import { setupProvisioningForm } from './provision'
-import { setupJSONViewer } from './json-viewer'
+import { setupProvisioningForm, cleanupProvisioningForm } from './provision'
+import { setupJSONViewer, cleanupJSONViewer } from './json-viewer'
 import { removeMe } from './htmx-extensions'
 
 import './tableFilter'
@@ -182,30 +182,20 @@ document.addEventListener('DOMContentLoaded', () => {
     })
   })
 
-  /*
-  * The provisioning form has a bit of extra javascript to setup the JSON
-  * editors, merge additional properties and build NIC objects
-  * this has to be initialized dynamically as the elements we rely on come
-  * and go in the DOM
-  */
-  htmx.on('htmx:afterSettle', ({ detail: { pathInfo: { requestPath } } }) => {
-    if (requestPath === '/provision' &&
-      document.location.pathname === '/provision') {
-      setupProvisioningForm()
-    } else {
-      setupJSONViewer()
-    }
-  })
-
-  /*
-   * If user does a full refresh or navigates to the provision page manually
-   * we need to setup the forms here too.
-   */
-  if (document.location.pathname === '/provision') {
+  // Inspect the current DOM, not the request URL: notifications and guided
+  // form refreshes must not recreate editors or reset valid payload state.
+  const initializeDOM = () => {
     setupProvisioningForm()
-  } else {
     setupJSONViewer()
+    synchronizeModal()
   }
+  htmx.on('htmx:afterSettle', initializeDOM)
+  htmx.on('htmx:historyRestore', initializeDOM)
+  htmx.on('htmx:beforeCleanupElement', ({ detail: { elt } }) => {
+    cleanupProvisioningForm(elt)
+    cleanupJSONViewer(elt)
+  })
+  initializeDOM()
 
   /*
    * When a notification is loaded which contains a redirect, it will also

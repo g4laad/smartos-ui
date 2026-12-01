@@ -434,10 +434,11 @@ pub struct InstanceCreateTemplate<'a> {
     cloudinit_data: String,
     dns_domain: String,
     builder_brand: bool,
+    required_brand: bool,
 }
 
-#[derive(Deserialize, Serialize, Debug, JsonSchema)]
-pub struct ProvisionQuery {
+#[derive(Default, Deserialize, Serialize, Debug, JsonSchema)]
+pub struct ProvisionForm {
     #[serde(default)]
     alias: String,
     #[serde(default)]
@@ -488,6 +489,12 @@ pub struct ProvisionQuery {
     dns_domain: String,
 }
 
+#[derive(Default, Deserialize, Debug, JsonSchema)]
+pub struct ProvisionQuery {
+    #[serde(default)]
+    image_uuid: String,
+}
+
 #[endpoint {
 method = GET,
 path = "/provision"
@@ -496,12 +503,38 @@ pub async fn get_provision(
     ctx: RequestContext<Context>,
     query: Query<ProvisionQuery>,
 ) -> Result<Response<Body>, HttpError> {
-    let response = Response::builder();
-    if !session::is_valid(&ctx) {
-        return redirect_login(response, &ctx);
+    let ProvisionQuery { image_uuid } = query.into_inner();
+    render_provision(
+        &ctx,
+        ProvisionForm { image_uuid, ..ProvisionForm::default() },
+        true,
+    )
+    .await
+}
+
+#[endpoint {
+method = POST,
+path = "/provision/form",
+content_type = "application/x-www-form-urlencoded"
+}]
+pub async fn post_provision_form(
+    ctx: RequestContext<Context>,
+    request_body: TypedBody<ProvisionForm>,
+) -> Result<Response<Body>, HttpError> {
+    render_provision(&ctx, request_body.into_inner(), false).await
+}
+
+async fn render_provision(
+    ctx: &RequestContext<Context>,
+    form: ProvisionForm,
+    push_url: bool,
+) -> Result<Response<Body>, HttpError> {
+    let response = Response::builder().header("Cache-Control", "no-store");
+    if !session::is_valid(ctx) {
+        return redirect_login(response, ctx);
     }
     let mut selected_image = None;
-    let ProvisionQuery {
+    let ProvisionForm {
         alias,
         brand,
         image_uuid,
@@ -526,7 +559,7 @@ pub async fn get_provision(
         user_script,
         cloudinit_data,
         dns_domain,
-    } = query.into_inner();
+    } = form;
 
     let mut selected_brand = Brand::default();
 
@@ -579,6 +612,11 @@ pub async fn get_provision(
 
         image_list.entry(image.group_name()).or_default().push(image);
     }
+    let required_brand = selected_image
+        .as_ref()
+        .and_then(|image| image.manifest.requirements.as_ref())
+        .and_then(|requirements| requirements.brand.as_ref())
+        .is_some();
 
     let template = InstanceCreateTemplate {
         title,
@@ -610,9 +648,18 @@ pub async fn get_provision(
         cloudinit_data,
         dns_domain,
         builder_brand,
+        required_brand,
     };
     let result = template.render().map_err(to_internal_error)?;
-    htmx_response(response, "/provision", result.into())
+    if push_url {
+        htmx_response(response, "/provision", result.into())
+    } else {
+        response
+            .status(StatusCode::OK)
+            .header("Content-Type", "text/html")
+            .body(result.into())
+            .map_err(to_internal_error)
+    }
 }
 
 struct Button {
@@ -639,7 +686,7 @@ pub async fn post_provision(
     ctx: RequestContext<Context>,
     request_body: TypedBody<InstancePayload>,
 ) -> Result<Response<Body>, HttpError> {
-    let response = Response::builder();
+    let response = Response::builder().header("Cache-Control", "no-store");
     if !session::is_valid(&ctx) {
         return redirect_login(response, &ctx);
     }
@@ -724,7 +771,7 @@ pub async fn post_provision_validate(
     ctx: RequestContext<Context>,
     request_body: TypedBody<InstancePayload>,
 ) -> Result<Response<Body>, HttpError> {
-    let response = Response::builder();
+    let response = Response::builder().header("Cache-Control", "no-store");
     if !session::is_valid(&ctx) {
         return redirect_login(response, &ctx);
     }
