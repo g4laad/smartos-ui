@@ -5,13 +5,14 @@
  */
 
 /*
- * Copyright 2024 MNX Cloud, Inc.
+ * Copyright 2026 MNX Cloud, Inc.
  */
 
 use serde::Deserialize;
 use serde_json::Error;
 use smartos_shared::serde_helpers::{
-    deserialize_into_bool, deserialize_into_u64,
+    deserialize_into_bool, deserialize_into_option_bool,
+    deserialize_into_option_u64, deserialize_into_u64,
 };
 
 #[derive(Deserialize, Debug)]
@@ -110,39 +111,39 @@ struct TestStructBool {
 fn test_deserialize_into_bool() {
     let bool_true: TestStructBool =
         serde_json::from_str("{\"value\":true}").expect("failed to parse true");
-    assert!(bool_true.value == true);
+    assert!(bool_true.value);
 
     let string_true: TestStructBool =
         serde_json::from_str("{\"value\":\"true\"}")
             .expect("failed to parse 'true'");
-    assert!(string_true.value == true);
+    assert!(string_true.value);
 
     let string_true2: TestStructBool =
         serde_json::from_str("{\"value\":\"TRUE\"}")
             .expect("failed to parse 'TRUE'");
-    assert!(string_true2.value == true);
+    assert!(string_true2.value);
 
     let string_yes: TestStructBool =
         serde_json::from_str("{\"value\":\"yes\"}")
             .expect("failed to parse 'yes'");
-    assert!(string_yes.value == true);
+    assert!(string_yes.value);
 
     let bool_false: TestStructBool = serde_json::from_str("{\"value\":false}")
         .expect("failed to parse false");
-    assert!(bool_false.value == false);
+    assert!(!bool_false.value);
 
     let string_false: TestStructBool =
         serde_json::from_str("{\"value\":\"false\"}")
             .expect("failed to parse 'false'");
-    assert!(string_false.value == false);
+    assert!(!string_false.value);
 
     let string_no: TestStructBool = serde_json::from_str("{\"value\":\"no\"}")
         .expect("failed to parse 'no'");
-    assert!(string_no.value == false);
+    assert!(!string_no.value);
 
     let string_empty: TestStructBool =
         serde_json::from_str("{\"value\":\"\"}").expect("failed to parse ''");
-    assert!(string_empty.value == false);
+    assert!(!string_empty.value);
 
     // Any other type else should return an Error
     let number_type: Result<TestStructBool, Error> =
@@ -160,4 +161,41 @@ fn test_deserialize_into_bool() {
     let array_type: Result<TestStructBool, Error> =
         serde_json::from_str("{\"value\":[]}");
     assert!(array_type.is_err());
+}
+
+#[derive(Deserialize)]
+struct OptionalScalars {
+    #[serde(default, deserialize_with = "deserialize_into_option_u64")]
+    number: Option<u64>,
+    #[serde(default, deserialize_with = "deserialize_into_option_bool")]
+    boolean: Option<bool>,
+}
+
+#[test]
+fn option_helpers_preserve_missing_and_null() {
+    for input in ["{}", r#"{"number":null,"boolean":null}"#] {
+        let value: OptionalScalars = serde_json::from_str(input).unwrap();
+        assert_eq!((value.number, value.boolean), (None, None));
+    }
+}
+
+#[test]
+fn option_helpers_keep_tolerant_scalar_coercions() {
+    for (input, expected) in [
+        (r#"{"number":"20480","boolean":"TRUE"}"#, (Some(20480), Some(true))),
+        (r#"{"number":0,"boolean":false}"#, (Some(0), Some(false))),
+        (r#"{"number":"bad","boolean":"no"}"#, (Some(0), Some(false))),
+        (r#"{"number":12.9,"boolean":true}"#, (Some(12), Some(true))),
+    ] {
+        let value: OptionalScalars = serde_json::from_str(input).unwrap();
+        assert_eq!((value.number, value.boolean), expected);
+    }
+    for input in [
+        r#"{"number":true}"#,
+        r#"{"number":[]}"#,
+        r#"{"boolean":1}"#,
+        r#"{"boolean":"not-a-boolean"}"#,
+    ] {
+        assert!(serde_json::from_str::<OptionalScalars>(input).is_err());
+    }
 }

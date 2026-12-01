@@ -5,13 +5,11 @@
  */
 
 /*
- * Copyright 2025 MNX Cloud, Inc.
+ * Copyright 2026 MNX Cloud, Inc.
  */
 
-use crate::serde_helpers::deserialize_into_u64;
+use crate::serde_helpers::{deserialize_into_option_u64, deserialize_into_u64};
 
-use std::convert::TryFrom;
-use std::convert::TryInto;
 use std::fmt;
 use std::fmt::{Display, Error, Formatter};
 use std::str::FromStr;
@@ -44,6 +42,8 @@ pub struct Disk {
     pub image_uuid: Option<Uuid>,
     #[serde(default)]
     pub image_size: u64,
+    #[serde(default, deserialize_with = "deserialize_into_option_u64")]
+    pub size: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -104,23 +104,14 @@ pub struct Generic {
 
 impl Generic {
     pub fn primary_ip(&self) -> Option<String> {
-        let mut first_address: Option<String> = None;
-        for nic in self.nics.iter() {
-            if let Some(primary) = nic.primary {
-                if !primary {
-                    continue;
+        for primary in [Some(true), None] {
+            for nic in self.nics.iter().filter(|nic| nic.primary == primary) {
+                if let Some(ip) = nic.ips.as_ref().and_then(|ips| ips.first()) {
+                    return Some(ip.clone());
                 }
-            }
-            if let Some(ips) = &nic.ips {
-                if let Some(ip) = ips.iter().next() {
-                    first_address = Some(ip.clone());
-                }
-            }
-            if first_address.is_some() {
-                break;
             }
         }
-        first_address
+        None
     }
 
     /// Return CPU Cap / 100 or 0
@@ -151,10 +142,12 @@ pub struct HVM {
 
 impl HVM {
     pub fn get_disk_usage(&self) -> u64 {
-        self.disks.iter().fold(0, |acc, d| d.image_size + acc)
+        self.disks.iter().map(|disk| disk.size.unwrap_or(disk.image_size)).sum()
     }
     pub fn get_boot_image_uuid(&self) -> Uuid {
-        if let Some(boot_disk) = self.disks.iter().find(|d| d.boot.is_some()) {
+        if let Some(boot_disk) =
+            self.disks.iter().find(|d| d.boot == Some(true))
+        {
             boot_disk.image_uuid.unwrap_or(UuidBuilder::nil().into_uuid())
         } else {
             UuidBuilder::nil().into_uuid()
@@ -318,28 +311,24 @@ impl Instance {
     }
 }
 
-impl TryFrom<Instance> for InstanceView {
-    type Error = ();
-
-    fn try_from(value: Instance) -> Result<Self, Self::Error> {
+impl From<Instance> for InstanceView {
+    fn from(value: Instance) -> Self {
         match value {
-            Instance::Joyent(i) => i.try_into(),
-            Instance::JoyentMinimal(i) => i.try_into(),
-            Instance::Builder(i) => i.try_into(),
-            Instance::Bhyve(i) => i.try_into(),
-            Instance::KVM(i) => i.try_into(),
-            Instance::LX(i) => i.try_into(),
+            Instance::Joyent(i) => i.into(),
+            Instance::JoyentMinimal(i) => i.into(),
+            Instance::Builder(i) => i.into(),
+            Instance::Bhyve(i) => i.into(),
+            Instance::KVM(i) => i.into(),
+            Instance::LX(i) => i.into(),
         }
     }
 }
 
-impl TryFrom<KVM> for InstanceView {
-    type Error = ();
-
-    fn try_from(value: KVM) -> Result<Self, Self::Error> {
+impl From<KVM> for InstanceView {
+    fn from(value: KVM) -> Self {
         let primary_ip = value.generic.primary_ip();
 
-        Ok(InstanceView {
+        InstanceView {
             uuid: value.generic.uuid,
             alias: value.generic.alias(),
             brand: Brand::KVM,
@@ -350,16 +339,14 @@ impl TryFrom<KVM> for InstanceView {
             image_uuid: value.hvm.get_boot_image_uuid(),
             cpu: value.hvm.get_cpus(value.generic.cpu_cap),
             primary_ip,
-        })
+        }
     }
 }
 
-impl TryFrom<Bhyve> for InstanceView {
-    type Error = ();
-
-    fn try_from(value: Bhyve) -> Result<Self, Self::Error> {
+impl From<Bhyve> for InstanceView {
+    fn from(value: Bhyve) -> Self {
         let primary_ip = value.generic.primary_ip();
-        Ok(InstanceView {
+        InstanceView {
             uuid: value.generic.uuid,
             alias: value.generic.alias(),
             brand: Brand::Bhyve,
@@ -370,17 +357,15 @@ impl TryFrom<Bhyve> for InstanceView {
             image_uuid: value.hvm.get_boot_image_uuid(),
             cpu: value.hvm.get_cpus(value.generic.cpu_cap),
             primary_ip,
-        })
+        }
     }
 }
 
-impl TryFrom<Builder> for InstanceView {
-    type Error = ();
-
-    fn try_from(value: Builder) -> Result<Self, Self::Error> {
+impl From<Builder> for InstanceView {
+    fn from(value: Builder) -> Self {
         let primary_ip = value.generic.primary_ip();
         let cpu = value.generic.get_cpus();
-        Ok(InstanceView {
+        InstanceView {
             uuid: value.generic.uuid,
             alias: value.generic.alias(),
             brand: Brand::Builder,
@@ -391,17 +376,15 @@ impl TryFrom<Builder> for InstanceView {
             image_uuid: value.native.image_uuid,
             cpu,
             primary_ip,
-        })
+        }
     }
 }
 
-impl TryFrom<JoyentMinimal> for InstanceView {
-    type Error = ();
-
-    fn try_from(value: JoyentMinimal) -> Result<Self, Self::Error> {
+impl From<JoyentMinimal> for InstanceView {
+    fn from(value: JoyentMinimal) -> Self {
         let primary_ip = value.generic.primary_ip();
         let cpu = value.generic.get_cpus();
-        Ok(InstanceView {
+        InstanceView {
             uuid: value.generic.uuid,
             alias: value.generic.alias(),
             brand: Brand::JoyentMinimal,
@@ -412,17 +395,15 @@ impl TryFrom<JoyentMinimal> for InstanceView {
             image_uuid: value.native.image_uuid,
             cpu,
             primary_ip,
-        })
+        }
     }
 }
 
-impl TryFrom<Joyent> for InstanceView {
-    type Error = ();
-
-    fn try_from(value: Joyent) -> Result<Self, Self::Error> {
+impl From<Joyent> for InstanceView {
+    fn from(value: Joyent) -> Self {
         let primary_ip = value.generic.primary_ip();
         let cpu = value.generic.get_cpus();
-        Ok(InstanceView {
+        InstanceView {
             uuid: value.generic.uuid,
             alias: value.generic.alias(),
             brand: Brand::Joyent,
@@ -433,17 +414,15 @@ impl TryFrom<Joyent> for InstanceView {
             image_uuid: value.native.image_uuid,
             cpu,
             primary_ip,
-        })
+        }
     }
 }
 
-impl TryFrom<LX> for InstanceView {
-    type Error = ();
-
-    fn try_from(value: LX) -> Result<Self, Self::Error> {
+impl From<LX> for InstanceView {
+    fn from(value: LX) -> Self {
         let primary_ip = value.generic.primary_ip();
         let cpu = value.generic.get_cpus();
-        Ok(InstanceView {
+        InstanceView {
             uuid: value.generic.uuid,
             alias: value.generic.alias(),
             brand: Brand::LX,
@@ -454,7 +433,7 @@ impl TryFrom<LX> for InstanceView {
             image_uuid: value.native.image_uuid,
             cpu,
             primary_ip,
-        })
+        }
     }
 }
 
@@ -561,7 +540,7 @@ impl FromStr for Brand {
             "kvm" => Ok(Brand::KVM),
             "lx" => Ok(Brand::LX),
             "lxd" => Ok(Brand::LXD),
-            "other" => Ok(Brand::LXD),
+            "other" => Ok(Brand::Other),
             _ => Err(BrandError::UnknownBrand),
         }
     }

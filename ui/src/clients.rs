@@ -5,7 +5,7 @@
  */
 
 /*
- * Copyright 2024 MNX Cloud, Inc.
+ * Copyright 2026 MNX Cloud, Inc.
  */
 
 //! HTTP Clients that are accessible from the [dropshot::RequestContext] struct
@@ -78,11 +78,7 @@ impl VMInfodClient {
     ) -> Result<Vec<InstanceView>, reqwest::Error> {
         let instances: Vec<Instance> =
             self.get("vms").send().await?.error_for_status()?.json().await?;
-        let mut views: Vec<InstanceView> = Vec::default();
-        for i in instances {
-            views.push(i.try_into().expect("failed"))
-        }
-        Ok(views)
+        Ok(instances.into_iter().map(InstanceView::from).collect())
     }
 
     pub async fn get_instance(
@@ -101,7 +97,7 @@ impl VMInfodClient {
         &self,
         id: &Uuid,
     ) -> Result<InstanceView, reqwest::Error> {
-        Ok(self.get_instance(id).await?.try_into().expect("failed"))
+        Ok(self.get_instance(id).await?.into())
     }
 
     pub async fn get_instance_json(

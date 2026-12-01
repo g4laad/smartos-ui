@@ -4,7 +4,7 @@
   License, v. 2.0. If a copy of the MPL was not distributed with this
   file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
-  Copyright 2024 MNX Cloud, Inc.
+  Copyright 2026 MNX Cloud, Inc.
 
 #}
 {%- import "macros/inputs.j2" as input -%}
@@ -78,11 +78,28 @@
               value="{{disk.image_size}}" readonly>
           </div>
         </div>
+        {% if let Some(size) = disk.size %}
+          <div class="sm:col-span-1">
+            <label for="disk_{{loop.index}}_size" class="block text-sm font-medium leading-6 text-white">
+              Disk Size <sup>MiB</sup>
+            </label>
+            <div class="mt-2">
+              <input
+                type="text"
+                name="disk_{{loop.index}}_size"
+                id="disk_{{loop.index}}_size"
+                class="block w-full rounded-md border-0 bg-white/5 py-1.5 text-white shadow-sm ring-1 ring-inset ring-white/10 focus:ring-2 focus:ring-inset focus:ring-blue-500 sm:text-sm sm:leading-6"
+                value="{{size}}" readonly>
+            </div>
+          </div>
+        {% endif %}
 
+        {% let disk_index = loop.index %}
+        {% let boot_disk_id = format!("disk_{}_boot", disk_index) %}
         {% call input::bool_view(
           "Boot Disk",
-          "disk_{{loop.index}}_boot",
-          disk.boot.is_some(),
+          boot_disk_id,
+          disk.boot.unwrap_or(false),
           "Specifies whether this disk is bootable (only one disk should).")
         %}
 
