@@ -5,7 +5,7 @@
  */
 
 /*
- * Copyright 2025 MNX Cloud, Inc.
+ * Copyright 2026 MNX Cloud, Inc.
  */
 
 use std::env;
@@ -18,6 +18,7 @@ pub struct Config {
     pub ui_bind_http_address: String,
     pub ui_bind_https_address: String,
     pub exec_bind_address: String,
+    pub exec_auth_file: String,
     pub vminfo_bind_address: String,
     pub request_body_max_bytes: usize,
     pub chroot: String,
@@ -49,6 +50,9 @@ impl Config {
                 .unwrap_or_else(|_| String::from("127.0.0.1:4443")),
             exec_bind_address: env::var("EXEC_BIND_ADDRESS")
                 .unwrap_or_else(|_| String::from("127.0.0.1:8881")),
+            exec_auth_file: env::var("EXEC_AUTH_FILE").unwrap_or_else(|_| {
+                String::from("/usbkey/tls/smartos_ui_executor.token")
+            }),
             vminfo_bind_address: env::var("VMINFO_BIND_ADDRESS")
                 .unwrap_or_else(|_| String::from("127.0.0.1:9090")),
             chroot: env::var("CHROOT")

@@ -5,10 +5,12 @@
  */
 
 /*
- * Copyright 2024 MNX Cloud, Inc.
+ * Copyright 2026 MNX Cloud, Inc.
  */
 
+pub mod auth;
 pub mod config;
+pub mod executor_auth;
 pub mod http_server;
 pub mod image;
 pub mod instance;
