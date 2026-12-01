@@ -100,3 +100,15 @@ test('native mock preserves explicit zero cap and relative shares without changi
   assert.equal(observed.cpu_shares, 0)
   assert.deepEqual(observed.customer_metadata, f.vm.customer_metadata)
 })
+
+test('OS memory updates preserve omitted limits and HVM rejects OS fields', async t => {
+  const f = await fixture(t)
+  await f.command(['validate', 'update', 'lx'], { max_physical_memory: 512, quota: 20 })
+  await f.command(['update', ID], { max_physical_memory: 512, quota: 20 })
+  const vm = await f.get()
+  assert.equal(vm.max_physical_memory, 512)
+  assert.equal(vm.quota, 20)
+  assert.equal(vm.cpu_cap, f.vm.cpu_cap)
+  await assert.rejects(f.command(['validate', 'update', 'bhyve'], { quota: 20 }))
+  await assert.rejects(f.command(['validate', 'update', 'lx'], { max_swap: 1.5 }))
+})

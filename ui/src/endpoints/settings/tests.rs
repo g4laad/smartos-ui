@@ -42,6 +42,10 @@ impl Fixture {
                 autoboot: true,
                 cpu_cap: Some(317),
                 cpu_shares: Some(113),
+                max_physical_memory: Some(256),
+                max_locked_memory: Some(128),
+                max_swap: Some(512),
+                quota: Some(12),
             }),
             calls: Vec::new(),
             validation_error: false,
@@ -196,6 +200,7 @@ async fn settings_native_and_stale_errors_remain_visible_in_swappable_html() {
         autoboot: true,
         cpu_cap: Some(317),
         cpu_shares: Some(113),
+        ..SettingsValues::default()
     });
     let response = fixture
         .ui
@@ -263,6 +268,7 @@ async fn empty_alias_input_preserves_absent_alias_without_sending_a_change() {
         autoboot: true,
         cpu_cap: None,
         cpu_shares: None,
+        ..SettingsValues::default()
     });
     let form = fixture.form("", true);
     let response = fixture
@@ -350,5 +356,65 @@ async fn cpu_form_rejects_negative_fractional_and_overflow_without_backend_call(
         assert!(html.contains("non-negative integer"));
     }
     assert!(fixture.state.lock().unwrap().calls.is_empty());
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn os_form_previews_only_changed_limits_and_roundtrips_units() {
+    let fixture = Fixture::new().await;
+    let form = format!(
+        "{}&max_physical_memory=512&quota=20",
+        fixture.form("original", true)
+    );
+    let html = fixture
+        .ui
+        .post(&format!("/instances/{ID}/settings/preview"), &form)
+        .await
+        .text()
+        .await
+        .unwrap();
+    for text in [
+        "Physical memory limit (MiB)",
+        "Zone filesystem quota (GiB",
+        "value=\"512\"",
+        "value=\"20\"",
+    ] {
+        assert!(html.contains(text), "{text}");
+    }
+    assert_eq!(
+        fixture.state.lock().unwrap().calls[0].1["changes"],
+        json!({"max_physical_memory":512,"quota":20})
+    );
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn os_form_is_brand_gated_and_invalid_numbers_do_not_reach_executor() {
+    let fixture = Fixture::new().await;
+    for value in ["-1", "1.5", "18446744073709551616"] {
+        let form = format!("{}&quota={value}", fixture.form("original", true));
+        let html = fixture
+            .ui
+            .post(&format!("/instances/{ID}/settings/preview"), &form)
+            .await
+            .text()
+            .await
+            .unwrap();
+        assert!(html.contains("non-negative integer"));
+    }
+    assert!(fixture.state.lock().unwrap().calls.is_empty());
+    {
+        let mut state = fixture.state.lock().unwrap();
+        state.current.config.brand = "bhyve".into();
+    }
+    let html = fixture
+        .ui
+        .get(&format!("/instances/{ID}/settings"))
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(!html.contains("id=\"settings-physical\""));
+    assert!(!html.contains("id=\"settings-quota\""));
     fixture.close().await;
 }

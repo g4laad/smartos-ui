@@ -27,6 +27,10 @@ struct NativeConfig {
     autoboot: bool,
     cpu_cap: Option<u64>,
     cpu_shares: Option<u64>,
+    max_physical_memory: Option<u64>,
+    max_locked_memory: Option<u64>,
+    max_swap: Option<u64>,
+    quota: Option<u64>,
 }
 
 async fn read_settings(
@@ -68,6 +72,10 @@ async fn read_settings(
             autoboot: native.autoboot,
             cpu_cap: native.cpu_cap,
             cpu_shares: native.cpu_shares,
+            max_physical_memory: native.max_physical_memory,
+            max_locked_memory: native.max_locked_memory,
+            max_swap: native.max_swap,
+            quota: native.quota,
         },
     };
     // A canonical, non-secret expected baseline; not an authorization credential.
@@ -99,6 +107,21 @@ async fn prepare(
     }
     let after = request.changes.apply_to(&before.config.values);
     let changes = before.config.values.changes_to(&after);
+    if changes.has_os_changes() && !before.config.supports_os_settings() {
+        return Err(to_bad_request("OS-zone memory and quota settings are not supported for this brand."));
+    }
+    if let Some(quota) = changes.quota {
+        let current = before.config.values.quota.ok_or_else(|| {
+            to_bad_request(
+                "Current quota is unavailable; cannot verify quota growth.",
+            )
+        })?;
+        if quota != 0 && (current == 0 || quota < current) {
+            return Err(to_bad_request(
+                "Quota reduction is not supported. Zero means no limit.",
+            ));
+        }
+    }
     let validation_message = if changes.is_empty() {
         "No settings changed.".into()
     } else {

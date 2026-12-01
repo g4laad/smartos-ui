@@ -58,6 +58,17 @@
         {% else %}
           <p>CPU settings are unavailable for this native brand.</p>
         {% endif %}
+        {% if snapshot.config.supports_os_settings() %}
+          <fieldset class="space-y-4">
+            <legend class="text-lg">OS-zone memory and storage limits</legend>
+            <p>Memory limits are live controls. Lowering a limit can page out or disrupt a running workload. Native validation checks consistency; it does not reserve host capacity.</p>
+            <p>Quota is the zone filesystem limit in GiB, not HVM disk size. Only growth or removing the limit (0) is supported. Blank fields preserve current values; unavailable values are not assumed zero.</p>
+            <div><label for="settings-physical" class="block">Physical memory limit (MiB)</label><input id="settings-physical" name="max_physical_memory" type="number" min="0" step="1" value="{{max_physical_memory}}" class="bg-white/5 rounded border border-white/10 p-2 w-full"></div>
+            <div><label for="settings-locked" class="block">Locked memory limit (MiB)</label><input id="settings-locked" name="max_locked_memory" type="number" min="0" step="1" value="{{max_locked_memory}}" class="bg-white/5 rounded border border-white/10 p-2 w-full"></div>
+            <div><label for="settings-swap" class="block">Swap limit (MiB)</label><input id="settings-swap" name="max_swap" type="number" min="0" step="1" value="{{max_swap}}" class="bg-white/5 rounded border border-white/10 p-2 w-full"></div>
+            <div><label for="settings-quota" class="block">Zone filesystem quota (GiB; 0 = unlimited)</label><input id="settings-quota" name="quota" type="number" min="0" step="1" value="{{quota}}" class="bg-white/5 rounded border border-white/10 p-2 w-full"></div>
+          </fieldset>
+        {% endif %}
         <button type="submit" class="btn btn-primary">Preview changes</button>
       </form>
     {% endif %}
@@ -74,6 +85,12 @@
               <tr><th>CPU cap — percent of one CPU</th><td>{% if let Some(value) = preview.before.config.values.cpu_cap %}{% if value.to_owned() == 0 %}No cap (unlimited){% else %}{{value}}% of one CPU{% endif %}{% else %}No cap configured (unlimited){% endif %}</td><td>{% if let Some(value) = preview.after.cpu_cap %}{% if value.to_owned() == 0 %}No cap (unlimited){% else %}{{value}}% of one CPU{% endif %}{% else %}No cap configured (unlimited){% endif %}</td></tr>
               <tr><th>CPU shares — relative contention weight</th><td>{% if let Some(value) = preview.before.config.values.cpu_shares %}{{value}} shares{% else %}Not reported{% endif %}</td><td>{% if let Some(value) = preview.after.cpu_shares %}{{value}} shares{% else %}Not reported{% endif %}</td></tr>
             {% endif %}
+            {% if preview.before.config.supports_os_settings() %}
+              <tr><th>Physical memory limit (MiB)</th><td>{% if let Some(v) = preview.before.config.values.max_physical_memory %}{{v}}{% else %}Unavailable{% endif %}</td><td>{% if let Some(v) = preview.after.max_physical_memory %}{{v}}{% else %}Unavailable{% endif %}</td></tr>
+              <tr><th>Locked memory limit (MiB)</th><td>{% if let Some(v) = preview.before.config.values.max_locked_memory %}{{v}}{% else %}Unavailable{% endif %}</td><td>{% if let Some(v) = preview.after.max_locked_memory %}{{v}}{% else %}Unavailable{% endif %}</td></tr>
+              <tr><th>Swap limit (MiB)</th><td>{% if let Some(v) = preview.before.config.values.max_swap %}{{v}}{% else %}Unavailable{% endif %}</td><td>{% if let Some(v) = preview.after.max_swap %}{{v}}{% else %}Unavailable{% endif %}</td></tr>
+              <tr><th>Zone filesystem quota (GiB; 0 = unlimited)</th><td>{% if let Some(v) = preview.before.config.values.quota %}{{v}}{% else %}Unavailable{% endif %}</td><td>{% if let Some(v) = preview.after.quota %}{{v}}{% else %}Unavailable{% endif %}</td></tr>
+            {% endif %}
           </tbody>
         </table>
         <p class="whitespace-pre-wrap">{{preview.validation_message}}</p>
@@ -85,6 +102,10 @@
             <input type="hidden" name="autoboot" value="{{autoboot}}">
             <input type="hidden" name="cpu_cap" value="{{cpu_cap}}">
             <input type="hidden" name="cpu_shares" value="{{cpu_shares}}">
+            <input type="hidden" name="max_physical_memory" value="{{max_physical_memory}}">
+            <input type="hidden" name="max_locked_memory" value="{{max_locked_memory}}">
+            <input type="hidden" name="max_swap" value="{{max_swap}}">
+            <input type="hidden" name="quota" value="{{quota}}">
             <p class="mb-4">Apply only the changes shown above. The executor checks this baseline and validates against the actual brand again before updating.</p>
             <button type="submit" class="btn btn-primary">Apply settings</button>
           </form>

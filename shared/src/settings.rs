@@ -9,13 +9,19 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// Only settings deliberately editable by the first-release editor.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[derive(
+    Clone, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq,
+)]
 #[serde(deny_unknown_fields)]
 pub struct SettingsValues {
     pub alias: Option<String>,
     pub autoboot: bool,
     pub cpu_cap: Option<u64>,
     pub cpu_shares: Option<u64>,
+    pub max_physical_memory: Option<u64>,
+    pub max_locked_memory: Option<u64>,
+    pub max_swap: Option<u64>,
+    pub quota: Option<u64>,
 }
 
 impl SettingsValues {
@@ -33,6 +39,20 @@ impl SettingsValues {
                 .flatten(),
             cpu_shares: (self.cpu_shares != desired.cpu_shares)
                 .then_some(desired.cpu_shares)
+                .flatten(),
+            max_physical_memory: (self.max_physical_memory
+                != desired.max_physical_memory)
+                .then_some(desired.max_physical_memory)
+                .flatten(),
+            max_locked_memory: (self.max_locked_memory
+                != desired.max_locked_memory)
+                .then_some(desired.max_locked_memory)
+                .flatten(),
+            max_swap: (self.max_swap != desired.max_swap)
+                .then_some(desired.max_swap)
+                .flatten(),
+            quota: (self.quota != desired.quota)
+                .then_some(desired.quota)
                 .flatten(),
         }
     }
@@ -53,6 +73,13 @@ impl SettingsConfig {
         matches!(
             self.brand.as_str(),
             "joyent" | "joyent-minimal" | "builder" | "lx" | "bhyve" | "kvm"
+        )
+    }
+
+    pub fn supports_os_settings(&self) -> bool {
+        matches!(
+            self.brand.as_str(),
+            "joyent" | "joyent-minimal" | "builder" | "lx"
         )
     }
 }
@@ -77,6 +104,14 @@ pub struct SettingsPatch {
     pub cpu_cap: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_shares: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_physical_memory: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_locked_memory: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_swap: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota: Option<u64>,
 }
 
 impl SettingsPatch {
@@ -85,6 +120,14 @@ impl SettingsPatch {
             && self.autoboot.is_none()
             && self.cpu_cap.is_none()
             && self.cpu_shares.is_none()
+            && !self.has_os_changes()
+    }
+
+    pub fn has_os_changes(&self) -> bool {
+        self.max_physical_memory.is_some()
+            || self.max_locked_memory.is_some()
+            || self.max_swap.is_some()
+            || self.quota.is_some()
     }
 
     pub fn apply_to(&self, current: &SettingsValues) -> SettingsValues {
@@ -93,6 +136,14 @@ impl SettingsPatch {
             autoboot: self.autoboot.unwrap_or(current.autoboot),
             cpu_cap: self.cpu_cap.or(current.cpu_cap),
             cpu_shares: self.cpu_shares.or(current.cpu_shares),
+            max_physical_memory: self
+                .max_physical_memory
+                .or(current.max_physical_memory),
+            max_locked_memory: self
+                .max_locked_memory
+                .or(current.max_locked_memory),
+            max_swap: self.max_swap.or(current.max_swap),
+            quota: self.quota.or(current.quota),
         }
     }
 }
@@ -141,12 +192,14 @@ mod tests {
             autoboot: true,
             cpu_cap: Some(300),
             cpu_shares: Some(100),
+            ..SettingsValues::default()
         };
         let after = SettingsValues {
             alias: Some("after".into()),
             autoboot: true,
             cpu_cap: Some(300),
             cpu_shares: Some(100),
+            ..SettingsValues::default()
         };
         assert_eq!(
             serde_json::to_value(before.changes_to(&after)).unwrap(),
@@ -163,6 +216,7 @@ mod tests {
             autoboot: true,
             cpu_cap: None,
             cpu_shares: None,
+            ..SettingsValues::default()
         };
         assert_eq!(
             patch.apply_to(&before),
@@ -171,6 +225,7 @@ mod tests {
                 autoboot: false,
                 cpu_cap: None,
                 cpu_shares: None,
+                ..SettingsValues::default()
             }
         );
     }

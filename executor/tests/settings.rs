@@ -88,6 +88,7 @@ impl Fixture {
                 "customer_metadata": {"root_pw": "NEVER_ROUNDTRIP_THIS_SECRET"},
                 "internal_metadata": {"password": "INTERNAL_SECRET"},
                 "nics": [{"ip":"192.0.2.17"}], "quota": 12,
+                "max_physical_memory":256,"max_locked_memory":128,"max_swap":512,
             }));
         }
         fixture
@@ -547,5 +548,153 @@ async fn invalid_cpu_types_and_unsupported_brand_never_update_vm() {
         "expected_token":snapshot["token"],"changes":{"cpu_shares":42}
     }), true).await.0, StatusCode::BAD_REQUEST);
     assert_eq!(fixture.vm(ID), vm);
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn os_memory_and_quota_changes_validate_actual_brand_and_preserve_unedited_fields(
+) {
+    for brand in ["joyent", "joyent-minimal", "builder", "lx"] {
+        let fixture = Fixture::new();
+        let mut original = fixture.vm(ID);
+        original["brand"] = json!(brand);
+        fixture.write_vm(ID, original.clone());
+        let snapshot = fixture.snapshot().await;
+        let changes = json!({"max_physical_memory":512,"max_locked_memory":256,"max_swap":1024,"quota":20});
+        let body =
+            json!({"expected_token":snapshot["token"],"changes":changes});
+        assert_eq!(
+            fixture
+                .request(Method::POST, "/preview", body.clone(), true)
+                .await
+                .0,
+            StatusCode::OK
+        );
+        assert_eq!(fixture.vm(ID), original);
+        let (status, result) =
+            fixture.request(Method::POST, "", body, true).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(
+            result["current"]["config"]["values"]["max_physical_memory"],
+            512
+        );
+        assert_eq!(result["current"]["config"]["values"]["quota"], 20);
+        assert_eq!(fixture.vm(ID)["cpu_cap"], original["cpu_cap"]);
+        assert_eq!(
+            fixture.vm(ID)["customer_metadata"],
+            original["customer_metadata"]
+        );
+        assert_eq!(
+            fixture
+                .calls()
+                .iter()
+                .find(|call| call["args"][0] == "update")
+                .unwrap()["input"],
+            changes
+        );
+        fixture.close().await;
+    }
+}
+
+#[tokio::test]
+async fn quota_only_grows_and_unlimited_is_not_mistaken_for_zero_capacity() {
+    for (current, desired, allowed) in [
+        (Some(12), 20, true),
+        (Some(12), 0, true),
+        (Some(12), 11, false),
+        (Some(0), 12, false),
+        (None, 20, false),
+    ] {
+        let fixture = Fixture::new();
+        let mut vm = fixture.vm(ID);
+        vm["quota"] = json!(current);
+        fixture.write_vm(ID, vm.clone());
+        let snapshot = fixture.snapshot().await;
+        let (status,_) = fixture.request(Method::POST, "",json!({
+            "expected_token":snapshot["token"],"changes":{"quota":desired}
+        }),true).await;
+        assert_eq!(
+            status,
+            if allowed { StatusCode::OK } else { StatusCode::BAD_REQUEST }
+        );
+        if allowed {
+            assert_eq!(fixture.vm(ID)["quota"], desired);
+        } else {
+            assert_eq!(fixture.vm(ID), vm);
+            assert!(!fixture.calls().iter().any(|c| c["args"][0] == "update"));
+        }
+        fixture.close().await;
+    }
+}
+
+#[tokio::test]
+async fn os_limits_reject_hvm_brands_and_stale_or_invalid_values() {
+    let fixture = Fixture::new();
+    for brand in ["bhyve", "kvm"] {
+        let mut vm = fixture.vm(ID);
+        vm["brand"] = json!(brand);
+        fixture.write_vm(ID, vm.clone());
+        let snapshot = fixture.snapshot().await;
+        for field in
+            ["max_physical_memory", "max_locked_memory", "max_swap", "quota"]
+        {
+            assert_eq!(fixture.request(Method::POST,"",json!({
+                "expected_token":snapshot["token"],"changes":{field:1024}
+            }),true).await.0,StatusCode::BAD_REQUEST);
+        }
+        assert_eq!(fixture.vm(ID), vm);
+    }
+    let mut vm = fixture.vm(ID);
+    vm["brand"] = json!("lx");
+    fixture.write_vm(ID, vm);
+    for field in
+        ["max_physical_memory", "max_locked_memory", "max_swap", "quota"]
+    {
+        let snapshot = fixture.snapshot().await;
+        let mut vm = fixture.vm(ID);
+        vm[field] = json!(2048);
+        fixture.write_vm(ID, vm);
+        assert_eq!(fixture.request(Method::POST,"",json!({
+            "expected_token":snapshot["token"],"changes":{"alias":"stale"}
+        }),true).await.0,StatusCode::CONFLICT);
+        for value in [json!(-1), json!(1.5), json!("256")] {
+            assert_eq!(
+                fixture
+                    .request(
+                        Method::POST,
+                        "",
+                        json!({
+                            "expected_token":"invalid","changes":{field:value}
+                        }),
+                        true
+                    )
+                    .await
+                    .0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+    }
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn partial_memory_update_preserves_other_limits_and_surfaces_native_rejection(
+) {
+    let fixture = Fixture::new();
+    let snapshot = fixture.snapshot().await;
+    let body = json!({"expected_token":snapshot["token"],"changes":{"max_physical_memory":512}});
+    fixture.control(json!({"validate_error":true}));
+    assert_eq!(
+        fixture.request(Method::POST, "", body.clone(), true).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(fixture.vm(ID)["max_physical_memory"], 256);
+    fixture.control(json!({}));
+    assert_eq!(
+        fixture.request(Method::POST, "", body, true).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(fixture.vm(ID)["max_locked_memory"], 128);
+    assert_eq!(fixture.vm(ID)["max_swap"], 512);
     fixture.close().await;
 }

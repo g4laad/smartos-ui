@@ -18,11 +18,12 @@ const vmPath = uuid => path.join(root, 'vm', `${uuid}.json`)
 const read = uuid => JSON.parse(fs.readFileSync(vmPath(uuid), 'utf8'))
 const write = vm => fs.writeFileSync(vmPath(vm.uuid), JSON.stringify(vm))
 
-function validate (payload) {
+function validate (payload, brand) {
   for (const [field, value] of Object.entries(payload)) {
     if (field === 'alias' && typeof value === 'string') continue
     if (field === 'autoboot' && typeof value === 'boolean') continue
     if ((field === 'cpu_cap' || field === 'cpu_shares') && Number.isSafeInteger(value) && value >= 0) continue
+    if (['max_physical_memory', 'max_locked_memory', 'max_swap', 'quota'].includes(field) && ['joyent', 'joyent-minimal', 'builder', 'lx'].includes(brand) && Number.isSafeInteger(value) && value >= 0) continue
     fail(`Unsupported or incorrectly typed update property: ${field}`)
   }
 }
@@ -35,7 +36,7 @@ async function main () {
       return
     case 'validate':
       if (args.length !== 3 || args[1] !== 'update' || !['joyent', 'joyent-minimal', 'builder', 'lx', 'bhyve', 'kvm'].includes(args[2])) fail('Incorrect native validation command or brand')
-      validate(input)
+      validate(input, args[2])
       if (control.validate_gate) {
         fs.writeFileSync(path.join(root, 'validation-entered'), '')
         const deadline = Date.now() + 3000
@@ -48,7 +49,7 @@ async function main () {
       console.error(`VALID 'update' payload for ${args[2]} brand VMs.`)
       return
     case 'update': {
-      validate(input)
+      validate(input, read(args[1]).brand)
       if (control.update_error) fail('Fixture native update failed')
       const vm = read(args[1])
       Object.assign(vm, input)

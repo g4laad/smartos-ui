@@ -30,6 +30,10 @@ struct SettingsTemplate {
     autoboot: bool,
     cpu_cap: String,
     cpu_shares: String,
+    max_physical_memory: String,
+    max_locked_memory: String,
+    max_swap: String,
+    quota: String,
     message: Option<String>,
     error: Option<String>,
 }
@@ -45,27 +49,36 @@ impl SettingsTemplate {
             autoboot: false,
             cpu_cap: String::new(),
             cpu_shares: String::new(),
+            max_physical_memory: String::new(),
+            max_locked_memory: String::new(),
+            max_swap: String::new(),
+            quota: String::new(),
             message: None,
             error: None,
         }
     }
 
     fn set_snapshot(&mut self, snapshot: SettingsSnapshot) {
-        self.alias = snapshot.config.values.alias.clone().unwrap_or_default();
-        self.autoboot = snapshot.config.values.autoboot;
-        self.cpu_cap = snapshot
-            .config
-            .values
-            .cpu_cap
-            .map(|value| value.to_string())
-            .unwrap_or_default();
-        self.cpu_shares = snapshot
-            .config
-            .values
-            .cpu_shares
-            .map(|value| value.to_string())
-            .unwrap_or_default();
+        self.set_values(&snapshot.config.values);
         self.snapshot = Some(snapshot);
+    }
+
+    fn set_values(&mut self, values: &SettingsValues) {
+        self.alias = values.alias.clone().unwrap_or_default();
+        self.autoboot = values.autoboot;
+        self.cpu_cap =
+            values.cpu_cap.map(|v| v.to_string()).unwrap_or_default();
+        self.cpu_shares =
+            values.cpu_shares.map(|v| v.to_string()).unwrap_or_default();
+        self.max_physical_memory = values
+            .max_physical_memory
+            .map(|v| v.to_string())
+            .unwrap_or_default();
+        self.max_locked_memory =
+            values.max_locked_memory.map(|v| v.to_string()).unwrap_or_default();
+        self.max_swap =
+            values.max_swap.map(|v| v.to_string()).unwrap_or_default();
+        self.quota = values.quota.map(|v| v.to_string()).unwrap_or_default();
     }
 
     fn render_response(&self) -> Result<Response<Body>, HttpError> {
@@ -87,6 +100,14 @@ pub struct SettingsForm {
     cpu_cap: String,
     #[serde(default)]
     cpu_shares: String,
+    #[serde(default)]
+    max_physical_memory: String,
+    #[serde(default)]
+    max_locked_memory: String,
+    #[serde(default)]
+    max_swap: String,
+    #[serde(default)]
+    quota: String,
 }
 
 impl SettingsForm {
@@ -109,15 +130,35 @@ impl SettingsForm {
         let desired = SettingsValues {
             alias,
             autoboot: self.autoboot,
-            cpu_cap: parse_cpu_input(
+            cpu_cap: parse_setting_input(
                 &self.cpu_cap,
                 baseline.values.cpu_cap,
                 "CPU cap",
             )?,
-            cpu_shares: parse_cpu_input(
+            cpu_shares: parse_setting_input(
                 &self.cpu_shares,
                 baseline.values.cpu_shares,
                 "CPU shares",
+            )?,
+            max_physical_memory: parse_setting_input(
+                &self.max_physical_memory,
+                baseline.values.max_physical_memory,
+                "Physical memory (MiB)",
+            )?,
+            max_locked_memory: parse_setting_input(
+                &self.max_locked_memory,
+                baseline.values.max_locked_memory,
+                "Locked memory (MiB)",
+            )?,
+            max_swap: parse_setting_input(
+                &self.max_swap,
+                baseline.values.max_swap,
+                "Swap limit (MiB)",
+            )?,
+            quota: parse_setting_input(
+                &self.quota,
+                baseline.values.quota,
+                "Quota (GiB)",
             )?,
         };
         Ok(SettingsRequest {
@@ -127,7 +168,7 @@ impl SettingsForm {
     }
 }
 
-fn parse_cpu_input(
+fn parse_setting_input(
     input: &str,
     current: Option<u64>,
     field: &str,
@@ -188,19 +229,7 @@ pub async fn preview_by_id(
         Ok(request) => {
             match ctx.context().executor.preview_settings(&id, &request).await {
                 Ok(preview) => {
-                    template.alias =
-                        preview.after.alias.clone().unwrap_or_default();
-                    template.autoboot = preview.after.autoboot;
-                    template.cpu_cap = preview
-                        .after
-                        .cpu_cap
-                        .map(|value| value.to_string())
-                        .unwrap_or_default();
-                    template.cpu_shares = preview
-                        .after
-                        .cpu_shares
-                        .map(|value| value.to_string())
-                        .unwrap_or_default();
+                    template.set_values(&preview.after);
                     template.preview = Some(preview);
                 }
                 Err(error) => template.error = Some(error.message),

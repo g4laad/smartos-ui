@@ -65,12 +65,17 @@
       first.querySelector('#settings-cpu-cap').dispatchEvent(new firstWindow.Event('input', { bubbles: true }))
       first.querySelector('#settings-cpu-shares').value = '227'
       first.querySelector('#settings-cpu-shares').dispatchEvent(new firstWindow.Event('input', { bubbles: true }))
+      first.querySelector('#settings-physical').value = '512'
+      first.querySelector('#settings-locked').value = '256'
+      first.querySelector('#settings-swap').value = '1024'
+      first.querySelector('#settings-quota').value = '20'
       first.querySelector('button[type=submit]').click()
       await until(() => first.querySelector('section[aria-label="Settings preview"]'), 'real before/after preview')
       assert(first.querySelector('table').textContent.includes('settings-browser-owned-updated'), 'Preview lacks proposed alias')
       assert(first.querySelector('table').textContent.includes('Enabled') && first.querySelector('table').textContent.includes('Disabled'), 'Preview lacks autoboot before/after values')
       assert(first.querySelector('table').textContent.includes('317% of one CPU') && first.querySelector('table').textContent.includes('No cap (unlimited)'), 'Preview lacks CPU cap units or explicit unlimited value')
       assert(first.querySelector('table').textContent.includes('113 shares') && first.querySelector('table').textContent.includes('227 shares'), 'Preview lacks relative CPU share weights')
+      assert(first.querySelector('table').textContent.includes('Physical memory limit (MiB)') && first.querySelector('table').textContent.includes('Zone filesystem quota (GiB'), 'OS preview lacks explicit units')
       const observed = await fetch(URL, { cache: 'no-store' })
       assert(observed.headers.get('Cache-Control') === 'no-store', 'Settings GET can be cached')
       const observedDoc = new DOMParser().parseFromString(await observed.text(), 'text/html')
@@ -78,6 +83,7 @@
       assert(observedDoc.querySelector('#settings-autoboot').value === 'true', 'Preview changed autoboot')
       assert(observedDoc.querySelector('#settings-cpu-cap').value === '317', 'Preview changed CPU cap')
       assert(observedDoc.querySelector('#settings-cpu-shares').value === '113', 'Preview changed CPU shares')
+      assert(observedDoc.querySelector('#settings-physical').value === '256' && observedDoc.querySelector('#settings-quota').value === '12', 'Preview changed OS limits')
       const apply = [...first.querySelectorAll('button')].find(button => button.textContent.trim() === 'Apply settings')
       assert(apply, 'Real apply control missing')
       apply.click()
@@ -86,6 +92,7 @@
       assert(first.querySelector('#settings-autoboot').value === 'false', 'Updated autoboot not re-read')
       assert(first.querySelector('#settings-cpu-cap').value === '0', 'Uncapped CPU setting was not re-read')
       assert(first.querySelector('#settings-cpu-shares').value === '227', 'CPU share weight was not re-read')
+      assert(first.querySelector('#settings-physical').value === '512' && first.querySelector('#settings-locked').value === '256' && first.querySelector('#settings-swap').value === '1024' && first.querySelector('#settings-quota').value === '20', 'OS memory/quota settings were not re-read')
       const second = frames[1].contentDocument
       second.querySelector('#settings-alias').value = 'settings-browser-owned-stale'
       second.querySelector('button[type=submit]').click()
