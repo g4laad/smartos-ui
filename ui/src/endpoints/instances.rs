@@ -802,3 +802,170 @@ pub async fn post_provision_validate(
         .body(template_result.into())
         .map_err(to_internal_error)
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::ui_regressions::Fixture;
+    use serde_json::{json, Value};
+
+    fn uuid(number: u64) -> String {
+        format!("00000000-0000-0000-0000-{number:012}")
+    }
+
+    fn image(number: u64, name: &str) -> Value {
+        json!({"manifest": {
+            "v": 2, "uuid": uuid(number), "name": name, "version": "1",
+            "type": "zone-dataset", "os": "smartos", "state": "active"
+        }})
+    }
+
+    fn instance(number: u64, image_number: u64, alias: &str) -> Value {
+        let id = uuid(number);
+        json!({
+            "v": 1, "uuid": id, "brand": "joyent", "alias": alias,
+            "state": "running", "hvm": false, "quota": 2,
+            "max_physical_memory": 256, "cpu_cap": 100,
+            "firewall_enabled": false, "autoboot": false,
+            "billing_id": uuid(0), "owner_uuid": uuid(0),
+            "limit_priv": "default", "zfs_filesystem": format!("zones/{id}"),
+            "zonepath": format!("/zones/{id}"), "nics": [],
+            "create_timestamp": "2026-01-01T00:00:00Z",
+            "last_modified": "2026-01-01T00:00:00Z",
+            "platform_buildstamp": "fixture",
+            "image_uuid": uuid(image_number)
+        })
+    }
+
+    #[tokio::test]
+    async fn instance_labels_keep_first_duplicate_unknown_uuid_and_input_order()
+    {
+        let fixture = Fixture::with_inventory(
+            vec![
+                image(101, "first-image"),
+                image(101, "duplicate-image"),
+                image(102, "second-image"),
+            ],
+            vec![
+                instance(201, 102, "first-vm"),
+                instance(202, 999, "unknown-vm"),
+                instance(203, 101, "last-vm"),
+            ],
+            60,
+            false,
+        )
+        .await;
+        let response = fixture.get("/instances").await;
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let html = response.text().await.unwrap();
+        let rows = html
+            .split("id=\"provisioned-instances\"")
+            .nth(1)
+            .unwrap()
+            .split("</tbody>")
+            .next()
+            .unwrap();
+        assert!(
+            rows.find("first-vm").unwrap() < rows.find("unknown-vm").unwrap()
+        );
+        assert!(
+            rows.find("unknown-vm").unwrap() < rows.find("last-vm").unwrap()
+        );
+        assert!(rows.contains("first-image@1"));
+        assert!(rows.contains("second-image@1"));
+        assert!(!rows.contains("duplicate-image@1"));
+        assert!(rows.contains(&format!(">{}</a>", uuid(999))));
+        fixture.close().await;
+    }
+
+    #[tokio::test]
+    async fn provision_get_and_post_share_snapshot_without_caching_general_lists(
+    ) {
+        let fixture = Fixture::with_inventory(
+            vec![image(101, "snapshot-original")],
+            vec![instance(201, 101, "fixture-vm")],
+            60,
+            false,
+        )
+        .await;
+        let response =
+            fixture.get(&format!("/provision?image_uuid={}", uuid(101))).await;
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        assert!(response.text().await.unwrap().contains("snapshot-original"));
+        *fixture.images.lock().unwrap() =
+            serde_json::to_string(&vec![image(101, "backend-current")])
+                .unwrap();
+        let response = fixture
+            .post(
+                "/provision/form",
+                &format!("image_uuid={}&nic_tag=admin", uuid(101)),
+            )
+            .await;
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let html = response.text().await.unwrap();
+        assert!(html.contains("snapshot-original"));
+        assert!(!html.contains("backend-current"));
+        let general = fixture.get("/instances").await.text().await.unwrap();
+        assert!(general.contains("backend-current@1"));
+        assert!(!general.contains("snapshot-original@1"));
+        fixture.close().await;
+    }
+
+    #[tokio::test]
+    async fn nonpositive_cache_refetches_and_grouped_images_keep_reverse_order()
+    {
+        for seconds in [0, -1] {
+            let fixture = Fixture::with_inventory(
+                vec![image(101, "first-option"), image(102, "second-option")],
+                Vec::new(),
+                seconds,
+                false,
+            )
+            .await;
+            let response = fixture
+                .get(&format!("/provision?image_uuid={}", uuid(101)))
+                .await;
+            assert_eq!(response.status(), reqwest::StatusCode::OK);
+            let html = response.text().await.unwrap();
+            assert!(
+                html.find("second-option").unwrap()
+                    < html.find("first-option").unwrap()
+            );
+            *fixture.images.lock().unwrap() =
+                serde_json::to_string(&vec![image(101, "new-option")]).unwrap();
+            let response = fixture
+                .post("/provision/form", &format!("image_uuid={}", uuid(101)))
+                .await;
+            assert_eq!(response.status(), reqwest::StatusCode::OK);
+            let html = response.text().await.unwrap();
+            assert!(html.contains("new-option"));
+            assert!(!html.contains("first-option"));
+            assert!(!html.contains("second-option"));
+            fixture.close().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_inventory_is_an_endpoint_error_not_an_empty_form() {
+        let fixture = Fixture::with_inventory(
+            vec![image(101, "fixture")],
+            Vec::new(),
+            0,
+            false,
+        )
+        .await;
+        *fixture.images.lock().unwrap() = "{".to_string();
+        for path in ["/provision", "/instances"] {
+            let response = fixture.get(path).await;
+            assert_eq!(
+                response.status(),
+                reqwest::StatusCode::INTERNAL_SERVER_ERROR
+            );
+            assert!(!response
+                .text()
+                .await
+                .unwrap()
+                .contains("Select an Image"));
+        }
+        fixture.close().await;
+    }
+}

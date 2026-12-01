@@ -306,3 +306,187 @@ pub async fn post_import_index(
         .body(template_result.into())
         .map_err(to_internal_error)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::convert::Infallible;
+    use std::net::SocketAddr;
+    use std::sync::{Arc, Mutex};
+
+    use hyper::service::{make_service_fn, service_fn};
+    use hyper::{Body, Response, Server};
+    use serde_json::{json, Value};
+
+    use crate::ui_regressions::RouteFixture;
+
+    const INSTALLED_UUID: &str = "00000000-0000-0000-0000-000000000101";
+    const DUPLICATE_UUID: &str = "00000000-0000-0000-0000-000000000102";
+    const MIDDLE_UUID: &str = "00000000-0000-0000-0000-000000000103";
+    const LAST_UUID: &str = "00000000-0000-0000-0000-000000000104";
+
+    struct Inventory {
+        installed: String,
+        available: String,
+    }
+
+    fn image(uuid: &str, name: &str) -> Value {
+        json!({
+            "manifest": {
+                "v": 2, "uuid": uuid, "name": name, "version": "1",
+                "type": "zone-dataset", "os": "smartos", "state": "active"
+            }
+        })
+    }
+
+    fn backend(
+        inventory: Arc<Mutex<Inventory>>,
+    ) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+        let server = Server::bind(&"127.0.0.1:0".parse().unwrap());
+        let address = server.local_addr();
+        let task = tokio::spawn(async move {
+            server
+                .serve(make_service_fn(move |_| {
+                    let inventory = Arc::clone(&inventory);
+                    async move {
+                        Ok::<_, Infallible>(service_fn(move |request| {
+                            let inventory = Arc::clone(&inventory);
+                            async move {
+                                let inventory = inventory.lock().unwrap();
+                                let body = match request.uri().path() {
+                                    "/auth/verify" => {
+                                        json!({"valid": true}).to_string()
+                                    }
+                                    "/image" => inventory.installed.clone(),
+                                    "/avail" => inventory.available.clone(),
+                                    "/vms" => "[]".into(),
+                                    _ => {
+                                        return Ok::<_, Infallible>(
+                                            Response::builder()
+                                                .status(404)
+                                                .body(Body::empty())
+                                                .unwrap(),
+                                        );
+                                    }
+                                };
+                                Ok(Response::new(Body::from(body)))
+                            }
+                        }))
+                    }
+                }))
+                .await
+                .unwrap();
+        });
+        (address, task)
+    }
+
+    #[tokio::test]
+    async fn import_filters_installed_uuids_without_deduplicating_or_reordering_available_images(
+    ) {
+        let inventory = Arc::new(Mutex::new(Inventory {
+            installed: json!([
+                image(INSTALLED_UUID, "installed-first"),
+                image(INSTALLED_UUID, "installed-duplicate")
+            ])
+            .to_string(),
+            available: json!([
+                image(INSTALLED_UUID, "excluded-first"),
+                image(DUPLICATE_UUID, "duplicate-first"),
+                image(MIDDLE_UUID, "middle"),
+                image(INSTALLED_UUID, "excluded-second"),
+                image(DUPLICATE_UUID, "duplicate-second"),
+                image(LAST_UUID, "last")
+            ])
+            .to_string(),
+        }));
+        let (address, backend) = backend(inventory);
+        let fixture = RouteFixture::new(address).await;
+
+        let response = fixture.get("/import").await;
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let html = response.text().await.unwrap();
+        let table = html
+            .split("<tbody id=\"available-images\"")
+            .nth(1)
+            .unwrap()
+            .split("</tbody>")
+            .next()
+            .unwrap();
+        let names: Vec<_> = table
+            .split("<tr")
+            .skip(1)
+            .map(|row| {
+                row.split("filter-subject\">")
+                    .nth(1)
+                    .unwrap()
+                    .split("</div>")
+                    .next()
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(
+            names,
+            ["last", "duplicate-second", "middle", "duplicate-first"]
+        );
+
+        fixture.close().await;
+        backend.abort();
+    }
+
+    #[tokio::test]
+    async fn malformed_installed_or_available_inventory_returns_an_error_page()
+    {
+        let inventory = Arc::new(Mutex::new(Inventory {
+            installed: "[]".into(),
+            available: "[]".into(),
+        }));
+        let (address, backend) = backend(Arc::clone(&inventory));
+        let fixture = RouteFixture::new(address).await;
+
+        for (path, installed, available) in [
+            ("/images", "[", "[]"),
+            ("/import", "[", "[]"),
+            ("/import", "[]", "["),
+        ] {
+            {
+                let mut inventory = inventory.lock().unwrap();
+                inventory.installed = installed.into();
+                inventory.available = available.into();
+            }
+            let response = fixture.get(path).await;
+            assert_eq!(
+                response.status(),
+                reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+                "{path}: installed={installed}, available={available}"
+            );
+        }
+
+        fixture.close().await;
+        backend.abort();
+    }
+
+    #[tokio::test]
+    async fn image_lists_refetch_inventory_instead_of_using_the_provision_cache(
+    ) {
+        let inventory = Arc::new(Mutex::new(Inventory {
+            installed: json!([image(INSTALLED_UUID, "before-refresh")])
+                .to_string(),
+            available: "[]".into(),
+        }));
+        let (address, backend) = backend(Arc::clone(&inventory));
+        let fixture = RouteFixture::new(address).await;
+
+        let response = fixture.get("/images").await;
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        assert!(response.text().await.unwrap().contains("before-refresh"));
+        inventory.lock().unwrap().installed =
+            json!([image(LAST_UUID, "after-refresh")]).to_string();
+        let response = fixture.get("/images").await;
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let html = response.text().await.unwrap();
+        assert!(html.contains("after-refresh"));
+        assert!(!html.contains("before-refresh"));
+
+        fixture.close().await;
+        backend.abort();
+    }
+}

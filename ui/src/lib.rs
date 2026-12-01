@@ -17,3 +17,6 @@ pub mod clients;
 pub mod endpoints;
 pub mod privilege;
 pub mod session;
+
+#[cfg(test)]
+mod ui_regressions;
