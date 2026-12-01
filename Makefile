@@ -5,7 +5,7 @@
 #
 
 #
-# Copyright 2024 MNX Cloud, Inc.
+# Copyright 2026 MNX Cloud, Inc.
 #
 
 NAME = smartos-ui
@@ -25,7 +25,7 @@ BUILD_PLATFORM = 20210826T002459Z
 RELEASE_TARBALL :=	$(NAME)-pkg-$(STAMP).tar.gz
 RELSTAGEDIR :=		/tmp/$(NAME)-$(STAMP)
 
-SMF_MANIFESTS =	smf/manifests/ui.xml smf/manifests/executor.xml
+SMF_MANIFESTS = smf/manifests/smartos-ui.xml smf/manifests/smartos-ui-executor.xml
 
 J2_FILES ?= $(shell find $(TOP)/ui/templates -name *.j2)
 JS_FILES ?= $(wildcard $(TOP)/ui/assets/*.js)
@@ -166,22 +166,24 @@ release: all
 	cp -p $(TOP)/smf/manifests/smartos-ui-executor.xml \
 		$(RELSTAGEDIR)/root/var/svc/manifest/site
 
-	# Logs
-	@mkdir -p $(RELSTAGEDIR)/root/var/log
-
-	# UI process doesn't have permission to create this file
-	touch $(RELSTAGEDIR)/root/var/log/smartos_ui.log
-	chmod g+rw $(RELSTAGEDIR)/root/var/log/smartos_ui.log
-	chown nobody $(RELSTAGEDIR)/root/var/log/smartos_ui.log
-
 	cd $(RELSTAGEDIR) && $(TAR) -I pigz -cf \
 		$(TOP)/$(NAME)-$(STAMP).tar.gz root
+	cd $(TOP) && digest=$$(openssl dgst -sha256 $(NAME)-$(STAMP).tar.gz) && \
+		printf '%s  %s\n' "$${digest##* }" "$(NAME)-$(STAMP).tar.gz" \
+		> $(NAME)-$(STAMP).tar.gz.sha256.tmp && \
+		mv $(NAME)-$(STAMP).tar.gz.sha256.tmp $(NAME)-$(STAMP).tar.gz.sha256
 
 	@rm -rf $(RELSTAGEDIR)
 
-.PHONY: publish
+.PHONY: publish publish-artifacts
 publish: release
+
+# The inherited prepublish writes latest-build-stamp; copy complete artifacts first.
+prepublish: publish-artifacts
+publish-artifacts: release
 	mkdir -p $(ENGBLD_BITS_DIR)/$(NAME)
+	cp -p $(TOP)/$(NAME)-$(STAMP).tar.gz.sha256 \
+		$(ENGBLD_BITS_DIR)/$(NAME)
 	cp -p $(TOP)/$(NAME)-$(STAMP).tar.gz \
 		$(ENGBLD_BITS_DIR)/$(NAME)
 	cp -p $(TOP)/tools/uiadm.sh $(ENGBLD_BITS_DIR)/$(NAME)
