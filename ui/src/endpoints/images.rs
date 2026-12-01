@@ -5,8 +5,10 @@
  */
 
 /*
- * Copyright 2024 MNX Cloud, Inc.
+ * Copyright 2026 MNX Cloud, Inc.
  */
+
+use std::collections::HashSet;
 
 use crate::endpoints::{
     filters, htmx_response, redirect_login, AsJson, Context, NotificationKind,
@@ -212,10 +214,12 @@ pub async fn get_import_index(
         .await
         .map_err(to_internal_error)?;
 
+    let installed_uuids: HashSet<_> = installed_images
+        .into_iter()
+        .map(|installed| installed.manifest.uuid)
+        .collect();
     images.retain(|available| {
-        !installed_images
-            .iter()
-            .any(|installed| installed.manifest.uuid == available.manifest.uuid)
+        !installed_uuids.contains(&available.manifest.uuid)
     });
 
     images.reverse();

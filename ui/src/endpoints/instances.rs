@@ -5,11 +5,12 @@
  */
 
 /*
- * Copyright 2025 MNX Cloud, Inc.
+ * Copyright 2026 MNX Cloud, Inc.
  */
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::str::FromStr;
+use std::time::Duration;
 
 use crate::endpoints::{
     filters, htmx_response, redirect_login, AsJson, Context, NotificationKind,
@@ -32,7 +33,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use slog::{error, info};
-use uuid::Builder as UuidBuilder;
+use uuid::{Builder as UuidBuilder, Uuid};
 
 #[derive(Template)]
 #[template(path = "instance.j2")]
@@ -303,7 +304,6 @@ pub async fn get_index(
     if !session::is_valid(&ctx) {
         return redirect_login(response, &ctx);
     }
-    let mut instances: Vec<(InstanceView, String)> = Vec::new();
 
     let Sysinfo { cpu_count, mib_of_memory, zpool_size_in_gib, .. } = ctx
         .context()
@@ -320,7 +320,7 @@ pub async fn get_index(
         .map_err(to_internal_error)?;
     let image_count = images.len();
 
-    let mut instance_views = ctx
+    let instance_views = ctx
         .context()
         .vminfod
         .get_instances()
@@ -350,16 +350,25 @@ pub async fn get_index(
         }
     });
 
-    for instance in instance_views.drain(..) {
-        let image_name = if let Some(image) =
-            images.iter().find(|&i| i.manifest.uuid == instance.image_uuid)
-        {
-            format!("{}@{}", image.manifest.name, image.manifest.version)
-        } else {
-            instance.image_uuid.to_string().clone()
-        };
-        instances.push((instance, image_name));
+    let mut image_index = HashMap::<Uuid, &Image>::with_capacity(images.len());
+    for image in &images {
+        image_index.entry(image.manifest.uuid).or_insert(image);
     }
+    let instances = instance_views
+        .into_iter()
+        .map(|instance| {
+            let image_name = image_index
+                .get(&instance.image_uuid)
+                .map(|image| {
+                    format!(
+                        "{}@{}",
+                        image.manifest.name, image.manifest.version
+                    )
+                })
+                .unwrap_or_else(|| instance.image_uuid.to_string());
+            (instance, image_name)
+        })
+        .collect();
 
     let template = InstancesTemplate {
         image_count,
@@ -395,11 +404,11 @@ pub async fn get_index(
 
 #[derive(Template)]
 #[template(path = "provision.j2")]
-pub struct InstanceCreateTemplate {
+pub struct InstanceCreateTemplate<'a> {
     title: String,
-    images: BTreeMap<String, Vec<Image>>,
-    selected_image: Option<Image>,
-    nictags: Vec<NicTag>,
+    images: BTreeMap<String, Vec<&'a Image>>,
+    selected_image: Option<&'a Image>,
+    nictags: &'a [NicTag],
     alias: String,
     brand: Brand,
     image_uuid: String,
@@ -525,23 +534,25 @@ pub async fn get_provision(
 
     let builder_brand = ctx.context().config.builder_brand;
 
-    let nictags = ctx
+    let cache_seconds = ctx.context().config.exec_cache_seconds;
+    let max_age = if cache_seconds > 0 {
+        Duration::from_secs(cache_seconds as u64)
+    } else {
+        Duration::ZERO
+    };
+    let inventory = ctx
         .context()
         .executor
-        .get_nictags()
+        .get_provision_inventory(&ctx.log, max_age)
         .await
         .map_err(to_internal_error)?;
+    let mut image_list = BTreeMap::<String, Vec<&Image>>::new();
+    let mut uuid_buffer = Uuid::encode_buffer();
 
-    let mut image_list = BTreeMap::<String, Vec<Image>>::new();
-    let mut images = ctx
-        .context()
-        .executor
-        .get_images(&ctx.log)
-        .await
-        .map_err(to_internal_error)?;
-
-    while let Some(image) = images.pop() {
-        if image_uuid == image.manifest.uuid.to_string() {
+    for image in inventory.images.iter().rev() {
+        if image_uuid.as_str()
+            == &*image.manifest.uuid.hyphenated().encode_lower(&mut uuid_buffer)
+        {
             // Use the previously chosen brand if exists, else choose a default
             if let Ok(request_brand) = Brand::from_str(&brand) {
                 info!(ctx.log, "brand from request: {}", request_brand);
@@ -563,21 +574,17 @@ pub async fn get_provision(
                 selected_brand = image.default_brand();
                 info!(ctx.log, "brand from image default: {}", selected_brand);
             }
-            selected_image = Some(image.clone())
+            selected_image = Some(image)
         }
 
-        if let Some(image_vec) = image_list.get_mut(&image.group_name()) {
-            image_vec.push(image);
-        } else {
-            image_list.insert(image.group_name(), vec![image]);
-        }
+        image_list.entry(image.group_name()).or_default().push(image);
     }
 
     let template = InstanceCreateTemplate {
         title,
         images: image_list,
         selected_image,
-        nictags,
+        nictags: &inventory.nictags,
         alias,
         brand: selected_brand,
         image_uuid,
@@ -676,7 +683,7 @@ pub async fn post_provision(
                 ],
             },
         ];
-        let message = result.text().await.expect("failed");
+        let message = result.text().await.map_err(to_internal_error)?;
         let template = ProvisionTemplate {
             kind: NotificationKind::Ok,
             subject: String::from("Provision successful"),
@@ -685,7 +692,7 @@ pub async fn post_provision(
         };
         template.render().map_err(to_internal_error)?
     } else {
-        let message = result.text().await.expect("failed");
+        let message = result.text().await.map_err(to_internal_error)?;
         let template = ProvisionTemplate {
             kind: NotificationKind::Error,
             subject: String::from("Provision failed"),
