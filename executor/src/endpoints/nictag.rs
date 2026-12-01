@@ -5,10 +5,11 @@
  */
 
 /*
- * Copyright 2024 MNX Cloud, Inc.
+ * Copyright 2026 MNX Cloud, Inc.
  */
 
-use crate::endpoints::{exec, Context};
+use crate::command::CommandKind;
+use crate::endpoints::{exec, require_auth, Context};
 
 use smartos_shared::http_server::to_internal_error;
 use smartos_shared::nictag::NicTag;
@@ -22,8 +23,10 @@ path = "/nictag",
 pub async fn get_index(
     ctx: RequestContext<Context>,
 ) -> Result<HttpResponseOk<Vec<NicTag>>, HttpError> {
+    require_auth(&ctx)?;
     let (stdout, _) =
-        exec(&ctx, "nictagadm", ["list", "-p", "-d", ","]).await?;
+        exec(&ctx, "nictagadm", &["list", "-p", "-d", ","], CommandKind::Read)
+            .await?;
 
     let mut tags: Vec<NicTag> = Vec::new();
 

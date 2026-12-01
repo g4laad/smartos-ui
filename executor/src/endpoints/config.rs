@@ -5,10 +5,10 @@
  */
 
 /*
- * Copyright 2024 MNX Cloud, Inc.
+ * Copyright 2026 MNX Cloud, Inc.
  */
 
-use crate::endpoints::Context;
+use crate::endpoints::{require_auth, Context};
 
 use smartos_shared::http_server::to_internal_error;
 
@@ -25,6 +25,7 @@ path = "/config/gz",
 pub async fn get_gz_index(
     ctx: RequestContext<Context>,
 ) -> Result<HttpResponseOk<ConfigEntries>, HttpError> {
+    require_auth(&ctx)?;
     let gz_config_path = &ctx.context().config.gz_config_path;
     let config = read_to_string(gz_config_path).map_err(to_internal_error)?;
     let mut entries: ConfigEntries = Vec::new();

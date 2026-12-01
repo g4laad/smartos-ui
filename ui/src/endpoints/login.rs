@@ -9,6 +9,7 @@
  */
 
 use crate::{endpoints::Context, session};
+use std::time::Instant;
 
 use smartos_shared::http_server::to_internal_error;
 
@@ -30,7 +31,7 @@ struct LoginTemplate<'a> {
     vminfod: bool,
 }
 
-#[derive(Deserialize, Serialize, Debug, JsonSchema)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 pub struct LoginRequestBody {
     pub user: String,
     pub password: String,
@@ -56,13 +57,28 @@ pub async fn post_index(
     ctx: RequestContext<Context>,
     body_param: TypedBody<LoginRequestBody>,
 ) -> Result<Response<Body>, HttpError> {
-    let LoginRequestBody { user, password } = body_param.into_inner();
-    let authed = ctx
+    let admitted = ctx
         .context()
-        .validate_password(password)
-        .await
-        .map_err(to_internal_error)?;
-    if user == ctx.context().config.login_user && authed {
+        .login_limiter
+        .lock()
+        .map_err(|_| to_internal_error("login limiter lock poisoned"))?
+        .check_at(ctx.request.remote_addr().ip(), Instant::now());
+    if !admitted {
+        return Err(too_many_attempts());
+    }
+    let LoginRequestBody { user, password } = body_param.into_inner();
+    let authed = if user == ctx.context().config.login_user {
+        ctx.context().validate_password(&password).await.map_err(|error| {
+            if error.status() == Some(StatusCode::TOO_MANY_REQUESTS) {
+                too_many_attempts()
+            } else {
+                to_internal_error(error)
+            }
+        })?
+    } else {
+        false
+    };
+    if authed {
         try_join!(
             async {
                 ctx.context()
@@ -88,6 +104,14 @@ pub async fn post_index(
     };
     let result = login.render().map_err(to_internal_error)?;
     Ok(Response::builder().status(StatusCode::FORBIDDEN).body(result.into())?)
+}
+
+fn too_many_attempts() -> HttpError {
+    HttpError::for_client_error(
+        None,
+        StatusCode::TOO_MANY_REQUESTS,
+        "Too many login attempts".to_string(),
+    )
 }
 
 /// Presents user with a login form

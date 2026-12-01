@@ -5,12 +5,12 @@
  */
 
 /*
- * Copyright 2024 MNX Cloud, Inc.
+ * Copyright 2026 MNX Cloud, Inc.
  */
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub struct Sysinfo {
     #[serde(rename = "Live Image", default)]
     pub live_image: String,
@@ -24,12 +24,4 @@ pub struct Sysinfo {
     pub mib_of_memory: u64,
     #[serde(rename = "Zpool Size in GiB", default)]
     pub zpool_size_in_gib: u64,
-    #[serde(rename = "Boot Parameters")]
-    pub boot_parameters: BootParameters,
-}
-
-#[derive(Deserialize)]
-pub struct BootParameters {
-    #[serde(default)]
-    pub root_shadow: String,
 }

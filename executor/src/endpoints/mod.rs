@@ -5,32 +5,35 @@
  */
 
 /*
- * Copyright 2024 MNX Cloud, Inc.
+ * Copyright 2026 MNX Cloud, Inc.
  */
 
+use std::borrow::Cow;
 use std::collections::HashMap;
-use std::ffi::OsStr;
-use std::process::Stdio;
+use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use crate::command::{CommandError, CommandKind, CommandRunner};
 use smartos_shared::config::Config;
+use smartos_shared::executor_auth::ExecutorToken;
 use time::{Duration, OffsetDateTime};
 
-use dropshot::{endpoint, HttpError, RequestContext};
+use dropshot::{endpoint, ApiDescription, HttpError, RequestContext};
 use hyper::{Body, Response, StatusCode};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use slog::{debug, error};
 use smartos_shared::http_server::{empty_ok, to_internal_error};
 use smartos_shared::image::Image;
-use tokio::process::Command;
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
+pub mod auth;
 pub mod config;
 pub mod image;
 pub mod instance;
 pub mod nictag;
-pub mod pwhash;
 pub mod sysinfo;
 
 #[derive(Debug)]
@@ -43,20 +46,44 @@ pub struct Context {
     pub config: Config,
     pub cache: Arc<Mutex<HashMap<String, CacheEntry>>>,
     pub import_queue: Arc<Mutex<HashMap<Uuid, Image>>>,
+    pub hash_permits: Arc<Semaphore>,
+    pub runner: CommandRunner,
+    token: ExecutorToken,
+    command_directory: Option<PathBuf>,
 }
 
 impl Context {
     #[must_use]
-    pub fn new(config: Config) -> Self {
+    pub fn new(config: Config, token: ExecutorToken) -> Self {
         Self {
             config,
-            cache: Arc::new(Mutex::new(HashMap::<String, CacheEntry>::new())),
-            import_queue: Arc::new(Mutex::new(HashMap::<Uuid, Image>::new())),
+            token,
+            cache: Arc::new(Mutex::new(HashMap::new())),
+            import_queue: Arc::new(Mutex::new(HashMap::new())),
+            hash_permits: Arc::new(Semaphore::new(2)),
+            runner: CommandRunner::new(),
+            command_directory: None,
+        }
+    }
+
+    /// Supplies isolated executable dependencies for route integration tests.
+    #[must_use]
+    pub fn with_command_directory(mut self, directory: PathBuf) -> Self {
+        self.command_directory = Some(directory);
+        self
+    }
+
+    fn program<'a>(&self, name: &'a str) -> Cow<'a, str> {
+        match &self.command_directory {
+            Some(directory) => {
+                Cow::Owned(directory.join(name).to_string_lossy().into_owned())
+            }
+            None => Cow::Borrowed(name),
         }
     }
 
     pub fn get_cache<S: Into<String>>(&self, key: S) -> Option<String> {
-        if let Ok(cache) = self.cache.clone().lock() {
+        if let Ok(cache) = self.cache.lock() {
             if let Some(entry) = cache.get(&key.into()) {
                 if entry.expiry > OffsetDateTime::now_utc() {
                     return Some(entry.content.clone());
@@ -71,20 +98,71 @@ impl Context {
         key: S,
         content: String,
     ) -> Option<CacheEntry> {
-        if let Ok(mut cache) = self.cache.clone().lock() {
-            let cache_duration = self.config.exec_cache_seconds;
-            let expiry =
-                OffsetDateTime::now_utc() + Duration::new(cache_duration, 0);
+        if let Ok(mut cache) = self.cache.lock() {
+            let expiry = OffsetDateTime::now_utc()
+                + Duration::new(self.config.exec_cache_seconds, 0);
             return cache.insert(key.into(), CacheEntry { expiry, content });
         }
         None
     }
 
     pub fn remove_cache<S: Into<String>>(&self, key: S) -> Option<CacheEntry> {
-        if let Ok(mut cache) = self.cache.clone().lock() {
-            return cache.remove(&key.into());
+        self.cache.lock().ok()?.remove(&key.into())
+    }
+}
+
+pub fn loopback_address(value: &str) -> Result<SocketAddr, String> {
+    let address: SocketAddr = value.parse().map_err(|_| {
+        "EXEC_BIND_ADDRESS must be a numeric socket address".to_string()
+    })?;
+    if !address.ip().is_loopback() {
+        return Err("EXEC_BIND_ADDRESS must use a loopback address".to_string());
+    }
+    Ok(address)
+}
+
+pub fn api_description() -> Result<ApiDescription<Context>, String> {
+    let mut api = ApiDescription::new();
+    api.register(sysinfo::get_index)?;
+    api.register(auth::post_verify)?;
+    api.register(image::get_index)?;
+    api.register(image::get_by_id)?;
+    api.register(image::delete_by_id)?;
+    api.register(image::get_source_index)?;
+    api.register(image::post_import_by_id)?;
+    api.register(image::get_avail)?;
+    api.register(instance::post_provision_index)?;
+    api.register(instance::post_validate_create)?;
+    api.register(instance::delete_by_id)?;
+    api.register(instance::stop_by_id)?;
+    api.register(instance::start_by_id)?;
+    api.register(instance::info_by_id)?;
+    api.register(nictag::get_index)?;
+    api.register(get_ping)?;
+    api.register(config::get_gz_index)?;
+    Ok(api)
+}
+
+pub fn require_auth(ctx: &RequestContext<Context>) -> Result<(), HttpError> {
+    if ctx.context().token.authorizes(ctx.request.headers()) {
+        Ok(())
+    } else {
+        Err(HttpError::for_status(None, StatusCode::UNAUTHORIZED))
+    }
+}
+
+pub fn command_error(log: &slog::Logger, error: CommandError) -> HttpError {
+    error!(log, "Command runner failed: {}", error);
+    match error {
+        CommandError::Busy
+        | CommandError::Timeout
+        | CommandError::OutputLimit => {
+            HttpError::for_status(None, StatusCode::SERVICE_UNAVAILABLE)
         }
-        None
+        CommandError::Io(error) => to_internal_error(error),
+        CommandError::InvalidUtf8 => {
+            to_internal_error("Invalid command output")
+        }
     }
 }
 
@@ -93,94 +171,45 @@ pub struct PathParams {
     id: Uuid,
 }
 
-pub async fn exec<I, S>(
+pub async fn exec(
     ctx: &RequestContext<Context>,
-    cmd: S,
-    args: I,
-) -> Result<(String, String), HttpError>
-where
-    I: IntoIterator<Item = S> + std::fmt::Debug,
-    S: AsRef<OsStr> + std::fmt::Display,
-{
-    let out = Command::new(&cmd)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(to_internal_error)?
-        .wait_with_output()
+    cmd: &str,
+    args: &[&str],
+    kind: CommandKind,
+) -> Result<(String, String), HttpError> {
+    let out = ctx
+        .context()
+        .runner
+        .run(&ctx.context().program(cmd), args, None, kind)
         .await
-        .map_err(to_internal_error)?;
-
+        .map_err(|error| command_error(&ctx.log, error))?;
     if !out.status.success() {
-        let stderr =
-            String::from_utf8(out.stderr).map_err(to_internal_error)?;
-
-        error!(ctx.log, "Exec failed {}: {}", cmd, stderr);
-
-        return Err(HttpError::for_internal_error(stderr));
+        error!(ctx.log, "Exec failed {}: {}", cmd, out.stderr);
+        return Err(HttpError::for_internal_error(out.stderr));
     }
-
-    Ok((
-        String::from_utf8(out.stdout).map_err(to_internal_error)?,
-        String::from_utf8(out.stderr).map_err(to_internal_error)?,
-    ))
+    Ok((out.stdout, out.stderr))
 }
 
-pub async fn exec_and_cache<I, S>(
+pub async fn exec_and_cache(
     ctx: RequestContext<Context>,
-    cmd: S,
-    args: I,
-) -> Result<Response<Body>, HttpError>
-where
-    I: IntoIterator<Item = S> + std::fmt::Debug,
-    S: AsRef<OsStr> + std::fmt::Display,
-{
-    // TODO: Build key without using Debug ({:?})
-    let key = format!("{} {:?}", &cmd, &args);
-
-    let response =
-        Response::builder().header("Content-Type", "application/json");
-
-    if let Some(cache) = ctx.context().get_cache(&key) {
-        debug!(ctx.log, "Cache hit for \"{key}\"");
-        return response
-            .status(StatusCode::OK)
-            .body(cache.into())
-            .map_err(to_internal_error);
-    }
-
-    let out = Command::new(&cmd)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(to_internal_error)?
-        .wait_with_output()
-        .await
-        .map_err(to_internal_error)?;
-
-    if !out.status.success() {
-        let stderr =
-            String::from_utf8(out.stderr).map_err(to_internal_error)?;
-
-        error!(ctx.log, "Exec failed for \"{key}\": {stderr}");
-
-        return response
-            .status(StatusCode::INTERNAL_SERVER_ERROR)
-            .body(Body::empty())
-            .map_err(to_internal_error);
-    }
-
-    let stdout = String::from_utf8(out.stdout).map_err(to_internal_error)?;
-
-    ctx.context().set_cache(key, stdout.clone());
-
-    response
-        .status(StatusCode::OK)
-        .body(stdout.into())
+    cmd: &str,
+    args: &[&str],
+) -> Result<Response<Body>, HttpError> {
+    let key = format!("{} {:?}", cmd, args);
+    let content = match ctx.context().get_cache(&key) {
+        Some(cache) => {
+            debug!(ctx.log, "Cache hit for \"{key}\"");
+            cache
+        }
+        None => {
+            let (stdout, _) = exec(&ctx, cmd, args, CommandKind::Read).await?;
+            ctx.context().set_cache(key, stdout.clone());
+            stdout
+        }
+    };
+    Response::builder()
+        .header("Content-Type", "application/json")
+        .body(content.into())
         .map_err(to_internal_error)
 }
 
@@ -189,7 +218,8 @@ method = GET,
 path = "/ping"
 }]
 pub async fn get_ping(
-    _: RequestContext<Context>,
+    ctx: RequestContext<Context>,
 ) -> Result<Response<Body>, HttpError> {
+    require_auth(&ctx)?;
     empty_ok()
 }

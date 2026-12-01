@@ -8,9 +8,10 @@
  * Copyright 2026 MNX Cloud, Inc.
  */
 
-use std::process::Stdio;
-
-use crate::endpoints::{exec, exec_and_cache, Context, PathParams};
+use crate::command::CommandKind;
+use crate::endpoints::{
+    command_error, exec, exec_and_cache, require_auth, Context, PathParams,
+};
 
 use smartos_shared::http_server::{
     empty_ok, to_bad_request, to_internal_error, GenericResponse,
@@ -20,7 +21,6 @@ use smartos_shared::image::{Image, ImageImportParams, ImportStatus, Manifest};
 use dropshot::{endpoint, HttpError, Path, RequestContext, TypedBody};
 use hyper::{Body, Response, StatusCode};
 use slog::{debug, error, info};
-use tokio::process::Command;
 
 #[endpoint {
 method = GET,
@@ -29,6 +29,7 @@ path = "/image",
 pub async fn get_index(
     ctx: RequestContext<Context>,
 ) -> Result<Response<Body>, HttpError> {
+    require_auth(&ctx)?;
     let response = Response::builder()
         .status(StatusCode::OK)
         .header("Content-Type", "application/json");
@@ -41,7 +42,9 @@ pub async fn get_index(
         }
         None => {
             debug!(ctx.log, "Cache miss for \"{key}\"");
-            let (stdout, _) = exec(&ctx, "imgadm", ["list", "-j"]).await?;
+            let (stdout, _) =
+                exec(&ctx, "imgadm", &["list", "-j"], CommandKind::Read)
+                    .await?;
             (stdout, false)
         }
     };
@@ -101,8 +104,9 @@ pub async fn get_by_id(
     ctx: RequestContext<Context>,
     path_params: Path<PathParams>,
 ) -> Result<Response<Body>, HttpError> {
+    require_auth(&ctx)?;
     let id = path_params.into_inner().id;
-    exec_and_cache(ctx, "imgadm", ["get", &id.to_string()]).await
+    exec_and_cache(ctx, "imgadm", &["get", &id.to_string()]).await
 }
 
 #[endpoint {
@@ -113,11 +117,14 @@ pub async fn delete_by_id(
     ctx: RequestContext<Context>,
     path_params: Path<PathParams>,
 ) -> Result<Response<Body>, HttpError> {
+    require_auth(&ctx)?;
     let id = path_params.into_inner().id;
 
-    exec(&ctx, "imgadm", ["delete", &id.to_string()]).await?;
+    exec(&ctx, "imgadm", &["delete", &id.to_string()], CommandKind::Mutate)
+        .await?;
 
-    ctx.context().remove_cache(format!("imgadm get {}", id));
+    ctx.context()
+        .remove_cache(format!("imgadm {:?}", ["get", &id.to_string()]));
 
     ctx.context().remove_cache("imgadm list -j");
 
@@ -138,6 +145,7 @@ pub async fn post_import_by_id(
     path_params: Path<PathParams>,
     request_body: TypedBody<ImageImportParams>,
 ) -> Result<Response<Body>, HttpError> {
+    require_auth(&ctx)?;
     let id = path_params.into_inner().id;
     let req = request_body.into_inner();
     let image_import_queue = ctx.context().import_queue.clone();
@@ -187,64 +195,56 @@ pub async fn post_import_by_id(
         return Err(to_internal_error("Unable to get image import queue"));
     }
 
-    let args = ["import", "-q", "-S", &req.url.as_ref(), &id.to_string()];
-    debug!(ctx.log, "Executing imgadm {:?}", &args);
-    let out = Command::new("imgadm")
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(to_internal_error)?
-        .wait_with_output()
-        .await
-        .map_err(to_internal_error)?;
-
-    if let Ok(mut queue) = image_import_queue.lock() {
-        if out.status.success() {
-            let stdout =
-                String::from_utf8(out.stdout).map_err(to_internal_error)?;
-            info!(ctx.log, "Image {} import success: {}", id, stdout);
-            queue.remove(&id);
-            ctx.context().remove_cache("imgadm list -j");
-            drop(queue);
-            let resp = GenericResponse {
-                request_id: ctx.request_id,
-                message: format!(
-                    "Image {} has been imported and is ready to use.",
-                    id
-                ),
-                detail: stdout,
-            };
-            return Response::builder()
-                .status(StatusCode::OK)
-                .body(
-                    serde_json::to_string(&resp)
-                        .map_err(to_internal_error)?
-                        .into(),
-                )
-                .map_err(to_internal_error);
+    let id_string = id.to_string();
+    let args = ["import", "-q", "-S", req.url.as_ref(), &id_string];
+    let result = ctx
+        .context()
+        .runner
+        .run(&ctx.context().program("imgadm"), &args, None, CommandKind::Import)
+        .await;
+    let out = match result {
+        Ok(out) => out,
+        Err(error) => {
+            if let Ok(mut queue) = image_import_queue.lock() {
+                if let Some(image) = queue.get_mut(&id) {
+                    image.import_status = Some(ImportStatus::Failed(
+                        "Image import command failed".to_string(),
+                    ));
+                }
+            }
+            return Err(command_error(&ctx.log, error));
         }
+    };
 
-        let stderr =
-            String::from_utf8(out.stderr).map_err(to_internal_error)?;
-
-        if let Some(mut image) = queue.remove(&id) {
-            error!(ctx.log, "Image {} import failed: {}", id, stderr);
-            image.import_status = Some(ImportStatus::Failed(stderr.clone()));
-            queue.insert(id, image);
-        } else {
-            error!(ctx.log, "Not queue entry found for {}", id);
+    if !out.status.success() {
+        error!(ctx.log, "Image {} import failed: {}", id, out.stderr);
+        let mut queue = image_import_queue.lock().map_err(|_| {
+            to_internal_error("Failed to get image import queue")
+        })?;
+        if let Some(image) = queue.get_mut(&id) {
+            image.import_status =
+                Some(ImportStatus::Failed(out.stderr.clone()));
         }
-
-        drop(queue);
         return Err(to_bad_request(format!(
             "Import failed for {}: {}",
-            id, stderr
+            id, out.stderr
         )));
     }
 
-    Err(to_internal_error("Failed to get image import queue"))
+    image_import_queue
+        .lock()
+        .map_err(|_| to_internal_error("Failed to get image import queue"))?
+        .remove(&id);
+    ctx.context().remove_cache("imgadm list -j");
+    let resp = GenericResponse {
+        request_id: ctx.request_id,
+        message: format!("Image {} has been imported and is ready to use.", id),
+        detail: out.stdout,
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .body(serde_json::to_string(&resp).map_err(to_internal_error)?.into())
+        .map_err(to_internal_error)
 }
 
 #[endpoint {
@@ -254,7 +254,8 @@ path = "/source",
 pub async fn get_source_index(
     ctx: RequestContext<Context>,
 ) -> Result<Response<Body>, HttpError> {
-    exec_and_cache(ctx, "imgadm", ["sources", "-j"]).await
+    require_auth(&ctx)?;
+    exec_and_cache(ctx, "imgadm", &["sources", "-j"]).await
 }
 
 #[endpoint {
@@ -264,5 +265,113 @@ path = "/avail",
 pub async fn get_avail(
     ctx: RequestContext<Context>,
 ) -> Result<Response<Body>, HttpError> {
-    exec_and_cache(ctx, "imgadm", ["avail", "-j"]).await
+    require_auth(&ctx)?;
+    exec_and_cache(ctx, "imgadm", &["avail", "-j"]).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::endpoints::api_description;
+    use dropshot::{ConfigDropshot, HandlerTaskMode, HttpServerStarter};
+    use smartos_shared::config::Config;
+    use smartos_shared::executor_auth::ExecutorToken;
+    use std::fs::OpenOptions;
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn malformed_inventory_preserves_queued_imports() {
+        let path = std::env::temp_dir()
+            .join(format!("image-queue-token-{}", Uuid::new_v4()));
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap();
+        file.write_all("a".repeat(64).as_bytes()).unwrap();
+        drop(file);
+        let token = ExecutorToken::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let authorization = token.authorization_value();
+        let config = Config {
+            log_file: String::new(),
+            ui_bind_http_address: "127.0.0.1:0".into(),
+            ui_bind_https_address: "127.0.0.1:0".into(),
+            exec_bind_address: "127.0.0.1:0".into(),
+            exec_auth_file: path.to_string_lossy().into_owned(),
+            vminfo_bind_address: "127.0.0.1:0".into(),
+            request_body_max_bytes: 1024,
+            chroot: String::new(),
+            shadow_path: String::new(),
+            gz_config_path: String::new(),
+            login_user: "root".into(),
+            exec_cache_seconds: 300,
+            skip_privilege_drop: true,
+            cert_file: String::new(),
+            key_file: String::new(),
+            builder_brand: false,
+        };
+        let context = Context::new(config, token).with_command_directory(path);
+        let queue = context.import_queue.clone();
+        for (id, status) in [
+            ("00000000-0000-0000-0000-000000000101", ImportStatus::Importing),
+            (
+                "00000000-0000-0000-0000-000000000102",
+                ImportStatus::Failed("fixture failure".into()),
+            ),
+        ] {
+            let id = Uuid::parse_str(id).unwrap();
+            queue.lock().unwrap().insert(
+                id,
+                Image {
+                    manifest: Manifest::new_for_import(
+                        id,
+                        "fixture".into(),
+                        "1".into(),
+                        "zvol".into(),
+                        "linux".into(),
+                    ),
+                    source: None,
+                    import_status: Some(status),
+                },
+            );
+        }
+        let before = serde_json::to_value(&*queue.lock().unwrap()).unwrap();
+        context.set_cache("imgadm list -j", "{".to_string());
+        let cache = context.cache.clone();
+        let log = slog::Logger::root(slog::Discard, slog::o!());
+        let server = HttpServerStarter::new(
+            &ConfigDropshot {
+                bind_address: "127.0.0.1:0".parse().unwrap(),
+                request_body_max_bytes: 1024,
+                default_handler_task_mode: HandlerTaskMode::Detached,
+            },
+            api_description().unwrap(),
+            context,
+            &log,
+        )
+        .unwrap()
+        .start();
+        let client = hyper::Client::new();
+        for envelope in ["{", "{}", "null", r#""inventory unavailable""#] {
+            cache.lock().unwrap().get_mut("imgadm list -j").unwrap().content =
+                envelope.into();
+            let request = hyper::Request::builder()
+                .uri(format!("http://{}/image", server.local_addr()))
+                .header("Authorization", authorization.clone())
+                .body(Body::empty())
+                .unwrap();
+            let response = client.request(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(
+                serde_json::to_value(&*queue.lock().unwrap()).unwrap(),
+                before,
+                "queue changed after malformed inventory {envelope}"
+            );
+        }
+        server.close().await.unwrap();
+    }
 }

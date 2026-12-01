@@ -5,13 +5,14 @@
  */
 
 /*
- * Copyright 2024 MNX Cloud, Inc.
+ * Copyright 2026 MNX Cloud, Inc.
  */
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub const GIT_COMMIT_SHORT: &str = env!("GIT_COMMIT_SHORT");
 
+pub mod auth;
 pub mod clients;
 pub mod endpoints;
 pub mod privilege;

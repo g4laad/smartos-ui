@@ -5,7 +5,7 @@
  */
 
 /*
- * Copyright 2024 MNX Cloud, Inc.
+ * Copyright 2026 MNX Cloud, Inc.
  */
 
 #[macro_use]
@@ -13,8 +13,11 @@ extern crate slog;
 
 use std::env;
 use std::fs;
+use std::net::SocketAddr;
+use std::path::Path;
 
 use smartos_shared::config::Config;
+use smartos_shared::executor_auth::ExecutorToken;
 
 use smartos_ui::{
     endpoints, endpoints::Context, privilege::drop_privileges,
@@ -53,6 +56,19 @@ async fn main() -> Result<(), String> {
     }
 
     let config = Config::new(name);
+    let executor_address: SocketAddr = config
+        .exec_bind_address
+        .parse()
+        .map_err(|error| format!("Invalid EXEC_BIND_ADDRESS: {error}"))?;
+    if !executor_address.ip().is_loopback() {
+        return Err(
+            "EXEC_BIND_ADDRESS must be a numeric loopback address".into()
+        );
+    }
+    let token = ExecutorToken::read(Path::new(&config.exec_auth_file))
+        .map_err(|error| {
+            format!("Failed reading executor credential: {error}")
+        })?;
 
     let request_body_max_bytes = config.request_body_max_bytes;
     let bind_https_address = config
@@ -88,7 +104,9 @@ async fn main() -> Result<(), String> {
 
     debug!(log, "{} CONFIG: {:#?}", name, &config);
 
-    let ctx = Context::new(config);
+    let ctx = Context::new(config, &token).map_err(|error| {
+        format!("Failed to create backend clients: {error}")
+    })?;
 
     if skip_privilege_drop {
         info!(log, "SKIP_PRIVILEGE_DROP set, not dropping privileges")
@@ -96,56 +114,7 @@ async fn main() -> Result<(), String> {
         drop_privileges(&log, &chroot);
     }
 
-    let mut api = ApiDescription::new();
-
-    // Endpoint registration
-
-    // /
-    api.register(endpoints::get_index)?;
-
-    // /login
-    api.register(endpoints::login::get_index)?;
-    api.register(endpoints::login::post_index)?;
-    api.register(endpoints::login::get_logout)?;
-
-    // /ping
-    api.register(endpoints::get_ping)?;
-
-    // /dashboard
-    api.register(endpoints::dashboard::get_index)?;
-
-    // /favicon.ico
-    api.register(endpoints::assets::get_favicon)?;
-
-    // /js/main.js
-    api.register(endpoints::assets::get_js_main)?;
-
-    // /css/main.css
-    api.register(endpoints::assets::get_css_main)?;
-
-    // /instances
-    api.register(endpoints::instances::get_index)?;
-    api.register(endpoints::instances::get_by_id)?;
-    api.register(endpoints::instances::delete_by_id)?;
-    api.register(endpoints::instances::stop_by_id)?;
-    api.register(endpoints::instances::start_by_id)?;
-
-    // /provision
-    api.register(endpoints::instances::get_provision)?;
-    api.register(endpoints::instances::post_provision)?;
-    api.register(endpoints::instances::post_provision_validate)?;
-
-    // /images
-    api.register(endpoints::images::get_index)?;
-    api.register(endpoints::images::get_by_id)?;
-    api.register(endpoints::images::delete_by_id)?;
-
-    // / import
-    api.register(endpoints::images::get_import_index)?;
-    api.register(endpoints::images::post_import_index)?;
-
-    // /config
-    api.register(endpoints::config::get_gz_index)?;
+    let api = endpoints::api_description()?;
 
     info!(log, "{} v{}", name, full_version);
 

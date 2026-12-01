@@ -1806,7 +1806,6 @@ dependencies = [
  "illumos-priv",
  "nanoid",
  "privdrop",
- "pwhash",
  "reqwest",
  "schemars",
  "serde",

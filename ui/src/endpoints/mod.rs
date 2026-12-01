@@ -5,7 +5,7 @@
  */
 
 /*
- * Copyright 2024 MNX Cloud, Inc.
+ * Copyright 2026 MNX Cloud, Inc.
  */
 
 pub mod assets;
@@ -19,10 +19,14 @@ pub mod login;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use crate::auth::LoginLimiter;
 use crate::clients::{ExecutorClient, VMInfodClient};
 use crate::session::{self, Session};
 
-use smartos_shared::{config::Config, http_server::to_internal_error};
+use smartos_shared::{
+    config::Config, executor_auth::ExecutorToken,
+    http_server::to_internal_error,
+};
 
 use askama::Template;
 use dropshot::{
@@ -32,7 +36,6 @@ use dropshot::{
 };
 use http::response::Builder;
 use hyper::{Body, Response, StatusCode};
-use pwhash::unix;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::try_join;
@@ -100,29 +103,60 @@ pub struct Context {
     pub sessions: Arc<Mutex<HashMap<String, Session>>>,
     pub executor: ExecutorClient,
     pub vminfod: VMInfodClient,
+    pub login_limiter: Mutex<LoginLimiter>,
 }
 
 impl Context {
-    #[must_use]
-    pub fn new(config: Config) -> Self {
-        let map: HashMap<String, Session> = HashMap::new();
-        let exec_bind_address = config.exec_bind_address.clone();
-        let vminfo_bind_address = config.vminfo_bind_address.clone();
-        Self {
+    pub fn new(
+        config: Config,
+        token: &ExecutorToken,
+    ) -> Result<Self, reqwest::Error> {
+        let executor =
+            ExecutorClient::new(config.exec_bind_address.clone(), token)?;
+        let vminfod = VMInfodClient::new(config.vminfo_bind_address.clone())?;
+        Ok(Self {
             config,
-            executor: ExecutorClient::new(exec_bind_address),
-            vminfod: VMInfodClient::new(vminfo_bind_address),
-            sessions: Arc::new(Mutex::new(map)),
-        }
+            executor,
+            vminfod,
+            sessions: Arc::new(Mutex::new(HashMap::new())),
+            login_limiter: Mutex::new(LoginLimiter::default()),
+        })
     }
 
     pub async fn validate_password(
         &self,
-        password: String,
+        password: &str,
     ) -> Result<bool, reqwest::Error> {
-        let hash = self.executor.get_pwhash().await?;
-        Ok(unix::verify(password, &hash))
+        self.executor.verify_password(password).await
     }
+}
+
+pub fn api_description() -> Result<dropshot::ApiDescription<Context>, String> {
+    let mut api = dropshot::ApiDescription::new();
+    api.register(get_index)?;
+    api.register(login::get_index)?;
+    api.register(login::post_index)?;
+    api.register(login::get_logout)?;
+    api.register(get_ping)?;
+    api.register(dashboard::get_index)?;
+    api.register(assets::get_favicon)?;
+    api.register(assets::get_js_main)?;
+    api.register(assets::get_css_main)?;
+    api.register(instances::get_index)?;
+    api.register(instances::get_by_id)?;
+    api.register(instances::delete_by_id)?;
+    api.register(instances::stop_by_id)?;
+    api.register(instances::start_by_id)?;
+    api.register(instances::get_provision)?;
+    api.register(instances::post_provision)?;
+    api.register(instances::post_provision_validate)?;
+    api.register(images::get_index)?;
+    api.register(images::get_by_id)?;
+    api.register(images::delete_by_id)?;
+    api.register(images::get_import_index)?;
+    api.register(images::post_import_index)?;
+    api.register(config::get_gz_index)?;
+    Ok(api)
 }
 
 pub fn get_header(
