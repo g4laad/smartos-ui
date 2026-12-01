@@ -17,5 +17,6 @@ pub mod instance;
 pub mod lifecycle;
 pub mod nictag;
 pub mod serde_helpers;
+pub mod settings;
 pub mod storage;
 pub mod sysinfo;

@@ -35,8 +35,9 @@ pub mod image;
 pub mod instance;
 pub mod lifecycle;
 pub mod nictag;
-pub mod sysinfo;
+pub mod settings;
 pub mod storage;
+pub mod sysinfo;
 
 #[derive(Debug)]
 pub struct CacheEntry {
@@ -144,6 +145,9 @@ pub fn api_description() -> Result<ApiDescription<Context>, String> {
     api.register(lifecycle::post_reboot)?;
     api.register(storage::get_pools)?;
     api.register(storage::get_datasets)?;
+    api.register(settings::get_by_id)?;
+    api.register(settings::preview_by_id)?;
+    api.register(settings::update_by_id)?;
     api.register(nictag::get_index)?;
     api.register(get_ping)?;
     api.register(config::get_gz_index)?;

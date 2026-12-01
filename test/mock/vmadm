@@ -47,6 +47,20 @@ function randInt () {
   return Math.floor(Math.random() * 9000)
 }
 
+function validateSettings (payload, brand) {
+  if (!['joyent', 'joyent-minimal', 'builder', 'lx', 'bhyve', 'kvm'].includes(brand)) {
+    fatal(`Unsupported settings brand: ${brand}`)
+  }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    fatal('Settings update must be an object')
+  }
+  for (const [field, value] of Object.entries(payload)) {
+    if (field === 'alias' && typeof value === 'string') continue
+    if (field === 'autoboot' && typeof value === 'boolean') continue
+    fatal(`Unsupported or incorrectly typed settings property: ${field}`)
+  }
+}
+
 const cmd = {
   get: ([uuid]) => console.log(JSON.stringify(getPayload(uuid))),
   lookup: (args) => {
@@ -59,6 +73,15 @@ const cmd = {
       return Object.fromEntries(fields.filter(field => vm[field] !== undefined).map(field => [field, vm[field]]))
     })
     console.log(JSON.stringify(vms))
+  },
+  update: ([uuid]) => {
+    const vm = getPayload(uuid)
+    const payload = getPayload()
+    validateSettings(payload, vm.brand)
+    Object.assign(vm, payload)
+    vm.last_modified = new Date()
+    setPayload(vm)
+    console.error(`Successfully updated VM ${uuid}`)
   },
   reboot: ([uuid]) => {
     const vm = getPayload(uuid)
@@ -141,7 +164,11 @@ const cmd = {
     }
     setTimeout(() => setPayload(vm), 2000)
   },
-  validate: ([subcmd]) => {
+  validate: ([subcmd, updateBrand]) => {
+    if (subcmd === 'update') {
+      validateSettings(getPayload(), updateBrand)
+      return console.error(`VALID 'update' payload for ${updateBrand} brand VMs.`)
+    }
     setTimeout(() => {
       const { brand } = getPayload()
       if (!brand) {

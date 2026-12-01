@@ -1,0 +1,73 @@
+{#
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at http://mozilla.org/MPL/2.0/.
+#}
+{% extends "layout/authed.j2" %}
+{% block title %}{{title}}{% endblock %}
+{% block content %}
+<div id="content" data-hx-history="false">
+  <header class="header-bg flex h-16 items-center gap-x-6 border-b border-white/10 px-8">
+    <h1 class="text-xl text-white">Instance Settings</h1>
+  </header>
+  <div class="px-8 py-6 space-y-6 text-white">
+    <p>VM {{id}}</p>
+    <p>
+      <a class="text-blue-500 underline" href="/instances/{{id}}" data-hx-get="/instances/{{id}}" data-hx-target="#main" data-hx-select="#content">Instance details</a>
+      · <a class="text-blue-500 underline" href="/instances/{{id}}/settings" data-hx-get="/instances/{{id}}/settings" data-hx-target="#main" data-hx-select="#content">Reload settings</a>
+    </p>
+    <p>Only alias and autoboot are editable here. Alias does not change the guest hostname. Autoboot controls automatic boot when the host boots; it does not start or stop this VM now.</p>
+    <p>Other executor mutations are excluded while validating and applying. Changes by administrators outside this executor can still race with an update.</p>
+    {% if let Some(message) = message %}
+      <p role="status" class="border border-blue-500 p-4">{{message}}</p>
+    {% endif %}
+    {% if let Some(error) = error %}
+      <p role="alert" class="border border-red-500 p-4">{{error}}</p>
+    {% endif %}
+    {% if let Some(snapshot) = snapshot %}
+      <p>Brand: {{snapshot.config.brand}} · Observed state: {{snapshot.config.state}}</p>
+      <form method="post" action="/instances/{{id}}/settings/preview"
+        data-hx-post="/instances/{{id}}/settings/preview" data-hx-target="#content" data-hx-select="#content" data-hx-swap="outerHTML" data-hx-sync="this:drop"
+        class="space-y-4">
+        <input type="hidden" name="expected_token" value="{{snapshot.token}}">
+        <div>
+          <label for="settings-alias" class="block">Alias</label>
+          <input id="settings-alias" name="alias" type="text" value="{{alias}}" class="bg-white/5 rounded border border-white/10 p-2 w-full">
+        </div>
+        <div>
+          <label for="settings-autoboot" class="block">Autoboot on host boot</label>
+          <select id="settings-autoboot" name="autoboot" class="bg-white/5 rounded border border-white/10 p-2 [&_*]:text-black">
+            <option value="true" {% if autoboot %}selected{% endif %}>Enabled</option>
+            <option value="false" {% if !autoboot %}selected{% endif %}>Disabled</option>
+          </select>
+        </div>
+        <button type="submit" class="btn btn-primary">Preview changes</button>
+      </form>
+    {% endif %}
+    {% if let Some(preview) = preview %}
+      <section aria-label="Settings preview" class="space-y-4">
+        <h2 class="text-lg">Before / after preview</h2>
+        <p>Brand: {{preview.before.config.brand}} · Observed state: {{preview.before.config.state}}</p>
+        <table class="w-full text-left">
+          <thead><tr><th>Setting</th><th>Before</th><th>After</th></tr></thead>
+          <tbody>
+            <tr><th>Alias</th><td>{% if let Some(value) = preview.before.config.values.alias %}{{value}}{% else %}Not set{% endif %}</td><td>{% if let Some(value) = preview.after.alias %}{{value}}{% else %}Not set{% endif %}</td></tr>
+            <tr><th>Autoboot on host boot</th><td>{% if preview.before.config.values.autoboot %}Enabled{% else %}Disabled{% endif %}</td><td>{% if preview.after.autoboot %}Enabled{% else %}Disabled{% endif %}</td></tr>
+          </tbody>
+        </table>
+        <p class="whitespace-pre-wrap">{{preview.validation_message}}</p>
+        {% if !preview.changes.is_empty() %}
+          <form method="post" action="/instances/{{id}}/settings"
+            data-hx-post="/instances/{{id}}/settings" data-hx-target="#content" data-hx-select="#content" data-hx-swap="outerHTML" data-hx-sync="this:drop">
+            <input type="hidden" name="expected_token" value="{{preview.before.token}}">
+            <input type="hidden" name="alias" value="{{alias}}">
+            <input type="hidden" name="autoboot" value="{{autoboot}}">
+            <p class="mb-4">Apply only the changes shown above. The executor checks this baseline and validates against the actual brand again before updating.</p>
+            <button type="submit" class="btn btn-primary">Apply settings</button>
+          </form>
+        {% endif %}
+      </section>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

@@ -14,8 +14,9 @@ pub mod dashboard;
 pub mod filters;
 pub mod images;
 pub mod instances;
-pub mod login;
 pub mod lifecycle;
+pub mod login;
+pub mod settings;
 pub mod storage;
 
 use std::collections::HashMap;
@@ -156,6 +157,9 @@ pub fn api_description() -> Result<dropshot::ApiDescription<Context>, String> {
     api.register(images::get_index)?;
     api.register(lifecycle::post_reboot)?;
     api.register(storage::get_index)?;
+    api.register(settings::get_by_id)?;
+    api.register(settings::preview_by_id)?;
+    api.register(settings::update_by_id)?;
     api.register(images::get_by_id)?;
     api.register(images::delete_by_id)?;
     api.register(images::get_import_index)?;

@@ -31,7 +31,9 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 mod lifecycle;
+mod settings;
 mod storage;
+pub use settings::SettingsError;
 
 #[derive(Clone, Copy)]
 struct ClientTimeouts {

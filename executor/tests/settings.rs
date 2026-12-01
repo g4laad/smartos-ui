@@ -1,0 +1,445 @@
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use dropshot::{
+    ConfigDropshot, HandlerTaskMode, HttpServer, HttpServerStarter,
+};
+use hyper::{Body, Client, Method, Request, StatusCode};
+use serde_json::{json, Value};
+use smartos_shared::{config::Config, executor_auth::ExecutorToken};
+use smartos_ui_executor::endpoints::{api_description, Context};
+use uuid::Uuid;
+
+const ID: &str = "00000000-0000-0000-0000-000000000501";
+const OTHER: &str = "00000000-0000-0000-0000-000000000502";
+const TOKEN: &str =
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+struct Fixture {
+    root: PathBuf,
+    server: HttpServer<Context>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let root = std::env::temp_dir()
+            .join(format!("executor-settings-{}", Uuid::new_v4()));
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::create_dir(root.join("vm")).unwrap();
+        fs::write(root.join("token"), format!("{TOKEN}\n")).unwrap();
+        fs::set_permissions(
+            root.join("token"),
+            fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+        fs::write(
+            root.join("bin/vmadm"),
+            include_str!("../../test/settings/vmadm.cjs"),
+        )
+        .unwrap();
+        fs::set_permissions(
+            root.join("bin/vmadm"),
+            fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+        let config = Config {
+            log_file: root.join("log").to_string_lossy().into_owned(),
+            ui_bind_http_address: "127.0.0.1:0".into(),
+            ui_bind_https_address: "127.0.0.1:0".into(),
+            exec_bind_address: "127.0.0.1:0".into(),
+            exec_auth_file: root.join("token").to_string_lossy().into_owned(),
+            vminfo_bind_address: "127.0.0.1:0".into(),
+            request_body_max_bytes: 4096,
+            chroot: root.to_string_lossy().into_owned(),
+            shadow_path: root.join("shadow").to_string_lossy().into_owned(),
+            gz_config_path: root.join("config").to_string_lossy().into_owned(),
+            login_user: "root".into(),
+            exec_cache_seconds: 300,
+            skip_privilege_drop: true,
+            cert_file: String::new(),
+            key_file: String::new(),
+            builder_brand: false,
+        };
+        let context = Context::new(
+            config,
+            ExecutorToken::read(&root.join("token")).unwrap(),
+        )
+        .with_command_directory(root.join("bin"));
+        let log = slog::Logger::root(slog::Discard, slog::o!());
+        let server = HttpServerStarter::new(
+            &ConfigDropshot {
+                bind_address: "127.0.0.1:0".parse().unwrap(),
+                request_body_max_bytes: 4096,
+                default_handler_task_mode: HandlerTaskMode::Detached,
+            },
+            api_description().unwrap(),
+            context,
+            &log,
+        )
+        .unwrap()
+        .start();
+        let fixture = Self { root, server };
+        for id in [ID, OTHER] {
+            fixture.write_vm(id, json!({
+                "uuid": id, "brand": "lx", "state": "running",
+                "alias": "original", "autoboot": true, "cpu_cap": 317,
+                "customer_metadata": {"root_pw": "NEVER_ROUNDTRIP_THIS_SECRET"},
+                "internal_metadata": {"password": "INTERNAL_SECRET"},
+                "nics": [{"ip":"192.0.2.17"}], "quota": 12,
+            }));
+        }
+        fixture
+    }
+
+    fn write_vm(&self, id: &str, value: Value) {
+        fs::write(
+            self.root.join("vm").join(format!("{id}.json")),
+            value.to_string(),
+        )
+        .unwrap();
+    }
+
+    fn vm(&self, id: &str) -> Value {
+        serde_json::from_slice(
+            &fs::read(self.root.join("vm").join(format!("{id}.json"))).unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn control(&self, value: Value) {
+        fs::write(self.root.join("control.json"), value.to_string()).unwrap();
+    }
+
+    fn calls(&self) -> Vec<Value> {
+        fs::read_to_string(self.root.join("calls.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    async fn request(
+        &self,
+        method: Method,
+        suffix: &str,
+        body: Value,
+        auth: bool,
+    ) -> (StatusCode, Value) {
+        self.request_path(
+            method,
+            &format!("/instance/{ID}/settings{suffix}"),
+            body,
+            auth,
+        )
+        .await
+    }
+
+    async fn request_path(
+        &self,
+        method: Method,
+        path: &str,
+        body: Value,
+        auth: bool,
+    ) -> (StatusCode, Value) {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(format!("http://{}{path}", self.server.local_addr()))
+            .header("Content-Type", "application/json");
+        if auth {
+            builder =
+                builder.header("Authorization", format!("Bearer {TOKEN}"));
+        }
+        let response = Client::new()
+            .request(builder.body(Body::from(body.to_string())).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        // Typed-body rejection is produced by Dropshot before our handler.
+        if path.contains("/settings") && status != StatusCode::BAD_REQUEST {
+            assert_eq!(response.headers()["cache-control"], "no-store");
+        }
+        let bytes = hyper::body::to_bytes(response.into_body()).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    async fn snapshot(&self) -> Value {
+        let (status, value) =
+            self.request(Method::GET, "", Value::Null, true).await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        value
+    }
+
+    async fn close(self) {
+        self.server.close().await.unwrap();
+        fs::remove_dir_all(self.root).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn all_settings_routes_authenticate_before_native_commands() {
+    let fixture = Fixture::new();
+    let body = json!({"expected_token":"unknown", "changes":{"alias":"new"}});
+    for (method, suffix) in
+        [(Method::GET, ""), (Method::POST, ""), (Method::POST, "/preview")]
+    {
+        for auth_header in [None, Some("Bearer wrong"), Some("duplicate")] {
+            let mut request = Request::builder()
+                .method(method.clone())
+                .uri(format!(
+                    "http://{}/instance/{ID}/settings{suffix}",
+                    fixture.server.local_addr()
+                ))
+                .header("Content-Type", "application/json");
+            if let Some(header) = auth_header {
+                if header == "duplicate" {
+                    request = request
+                        .header("Authorization", format!("Bearer {TOKEN}"))
+                        .header("Authorization", format!("Bearer {TOKEN}"));
+                } else {
+                    request = request.header("Authorization", header);
+                }
+            }
+            let response = Client::new()
+                .request(request.body(Body::from(body.to_string())).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(response.headers()["cache-control"], "no-store");
+        }
+    }
+    assert!(fixture.calls().is_empty());
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn native_projection_and_token_never_roundtrip_guest_secrets() {
+    let fixture = Fixture::new();
+    let first = fixture.snapshot().await;
+    assert!(!first.to_string().contains("SECRET"));
+    assert!(first["config"].get("customer_metadata").is_none());
+    let mut vm = fixture.vm(ID);
+    vm["customer_metadata"]["root_pw"] = json!("NEW_SECRET");
+    fixture.write_vm(ID, vm);
+    let second = fixture.snapshot().await;
+    assert_eq!(first["token"], second["token"]);
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn preview_and_apply_validate_actual_brand_and_preserve_unedited_native_properties(
+) {
+    let fixture = Fixture::new();
+    let before = fixture.vm(ID);
+    let snapshot = fixture.snapshot().await;
+    let body = json!({"expected_token":snapshot["token"], "changes":{"alias":"renamed"}});
+    let (status, preview) =
+        fixture.request(Method::POST, "/preview", body.clone(), true).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["before"]["config"]["values"]["alias"], "original");
+    assert_eq!(preview["after"]["alias"], "renamed");
+    assert_eq!(
+        fixture.vm(ID),
+        before,
+        "preview must not mutate native configuration"
+    );
+    let (status, result) = fixture.request(Method::POST, "", body, true).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["current"]["config"]["values"]["alias"], "renamed");
+    let after = fixture.vm(ID);
+    for field in [
+        "autoboot",
+        "cpu_cap",
+        "quota",
+        "customer_metadata",
+        "internal_metadata",
+        "nics",
+    ] {
+        assert_eq!(before[field], after[field], "preserve {field}");
+    }
+    let calls = fixture.calls();
+    let validation: Vec<_> =
+        calls.iter().filter(|call| call["args"][0] == "validate").collect();
+    assert_eq!(validation.len(), 2, "apply must validate again");
+    for call in validation {
+        assert_eq!(call["args"], json!(["validate", "update", "lx"]));
+        assert_eq!(call["input"], json!({"alias":"renamed"}));
+    }
+    let update = calls.iter().find(|call| call["args"][0] == "update").unwrap();
+    assert_eq!(update["input"], json!({"alias":"renamed"}));
+    assert_eq!(calls.last().unwrap()["args"], json!(["get", ID]));
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn explicit_autoboot_false_preserves_alias_and_strips_redundant_fields() {
+    let fixture = Fixture::new();
+    let snapshot = fixture.snapshot().await;
+    let body = json!({"expected_token":snapshot["token"], "changes":{"alias":"original", "autoboot":false}});
+    let (status, result) = fixture.request(Method::POST, "", body, true).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(fixture.vm(ID)["autoboot"], false);
+    let calls = fixture.calls();
+    let update = calls.iter().find(|call| call["args"][0] == "update").unwrap();
+    assert_eq!(update["input"], json!({"autoboot":false}));
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn stale_edits_cover_both_editable_fields_and_native_brand_and_state() {
+    let fixture = Fixture::new();
+    for (field, replacement) in [
+        ("alias", json!("external")),
+        ("autoboot", json!(false)),
+        ("brand", json!("bhyve")),
+        ("state", json!("stopped")),
+    ] {
+        let snapshot = fixture.snapshot().await;
+        let original = fixture.vm(ID);
+        let mut changed = original.clone();
+        changed[field] = replacement;
+        fixture.write_vm(ID, changed.clone());
+        let body = json!({"expected_token":snapshot["token"], "changes":{"alias":"from-stale-page"}});
+        for suffix in ["/preview", ""] {
+            let (status, error) =
+                fixture.request(Method::POST, suffix, body.clone(), true).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{field}: {error}");
+        }
+        assert_eq!(fixture.vm(ID), changed);
+        fixture.write_vm(ID, original);
+    }
+    assert!(!fixture.calls().iter().any(
+        |call| call["args"][0] == "validate" || call["args"][0] == "update"
+    ));
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn unknown_and_wrongly_typed_fields_never_reach_native_commands() {
+    let fixture = Fixture::new();
+    for changes in [
+        json!({"ram":1024}),
+        json!({"customer_metadata":{"root_pw":"secret"}}),
+        json!({"autoboot":"false"}),
+        json!({"alias":12}),
+    ] {
+        let body = json!({"expected_token":"untrusted", "changes":changes});
+        let (status, _) = fixture.request(Method::POST, "", body, true).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    assert!(fixture.calls().is_empty());
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn unchanged_settings_do_not_validate_or_mutate() {
+    let fixture = Fixture::new();
+    let snapshot = fixture.snapshot().await;
+    let body = json!({"expected_token":snapshot["token"], "changes":{"alias":"original", "autoboot":true}});
+    let (status, result) = fixture.request(Method::POST, "", body, true).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(result["applied"], false);
+    assert!(fixture.calls().iter().all(|call| call["args"][0] == "get"));
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn native_validation_and_update_errors_are_visible_and_release_ownership()
+{
+    let fixture = Fixture::new();
+    let before = fixture.vm(ID);
+    let snapshot = fixture.snapshot().await;
+    let body =
+        json!({"expected_token":snapshot["token"], "changes":{"alias":"new"}});
+    for (control, expected) in [
+        (json!({"validate_error":true}), "validation rejected"),
+        (json!({"update_error":true}), "native update failed"),
+    ] {
+        fixture.control(control);
+        let (status, error) =
+            fixture.request(Method::POST, "", body.clone(), true).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(
+            error["message"].as_str().unwrap().contains(expected),
+            "{error}"
+        );
+        assert_eq!(fixture.vm(ID), before);
+        fixture.snapshot().await;
+    }
+    fixture.control(json!({}));
+    assert_eq!(
+        fixture.request(Method::POST, "", body, true).await.0,
+        StatusCode::OK
+    );
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn successful_update_with_failed_reread_is_not_reported_as_failed_update()
+{
+    let fixture = Fixture::new();
+    let snapshot = fixture.snapshot().await;
+    fixture.control(json!({"get_after_update_error":true}));
+    let body = json!({"expected_token":snapshot["token"], "changes":{"alias":"applied"}});
+    let (status, result) = fixture.request(Method::POST, "", body, true).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["applied"], true);
+    assert!(result["current"].is_null());
+    assert!(result["message"].as_str().unwrap().contains("update succeeded"));
+    assert_eq!(fixture.vm(ID)["alias"], "applied");
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn settings_holds_vm_exclusion_during_native_validation_without_blocking_other_vms(
+) {
+    let fixture = Fixture::new();
+    let snapshot = fixture.snapshot().await;
+    fixture.control(json!({"validate_gate":true}));
+    let body = json!({"expected_token":snapshot["token"], "changes":{"alias":"owned"}});
+    let update = fixture.request(Method::POST, "", body.clone(), true);
+    let competing = async {
+        let entered = fixture.root.join("validation-entered");
+        let entered_result =
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while !entered.exists() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await;
+        if entered_result.is_err() {
+            fs::write(fixture.root.join("validation-release"), "").unwrap();
+            panic!("native validation did not enter gate");
+        }
+        let settings = fixture.request(Method::POST, "", body, true).await.0;
+        let stop = fixture
+            .request_path(
+                Method::POST,
+                &format!("/instance/{ID}/stop"),
+                Value::Null,
+                true,
+            )
+            .await
+            .0;
+        let other = fixture
+            .request_path(
+                Method::GET,
+                &format!("/instance/{OTHER}/settings"),
+                Value::Null,
+                true,
+            )
+            .await
+            .0;
+        fs::write(fixture.root.join("validation-release"), "").unwrap();
+        (settings, stop, other)
+    };
+    let (updated, conflicts) = tokio::join!(update, competing);
+    assert_eq!(
+        conflicts,
+        (StatusCode::CONFLICT, StatusCode::CONFLICT, StatusCode::OK)
+    );
+    assert_eq!(updated.0, StatusCode::OK, "{}", updated.1);
+    fixture.snapshot().await;
+    fixture.close().await;
+}

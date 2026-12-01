@@ -7,14 +7,18 @@
   Copyright 2024 MNX Cloud, Inc.
 
 #}
-<header class="header-bg top-0 z-40 flex h-16 shrink-0 items-center gap-x-6 border-b border-white/10 px-4 shadow-sm sm:px-6 lg:px-8">
+<header class="header-bg top-0 z-40 flex min-h-16 flex-wrap items-center gap-x-6 gap-y-3 border-b border-white/10 px-4 py-3 shadow-sm sm:px-6 lg:px-8">
   <h1 class="text-base font-semibold leading-7 text-xl text-white">
     {% call icons::server("inline w-8 h-8") %}
     <span class="align-middle pl-2">
       {{instance.generic.alias.as_deref().unwrap_or(instance.generic.uuid.to_string().as_ref())}}
     </span>
   </h1>
-  <div class="flex flex-1 items-center justify-end gap-x-6 mb-10 my-10">
+  <div class="flex flex-1 flex-wrap items-center justify-end gap-3">
+      <a href="/instances/{{instance.generic.uuid}}/settings"
+        data-hx-get="/instances/{{instance.generic.uuid}}/settings"
+        data-hx-target="#main" data-hx-select="#content"
+        class="btn btn-clear">Settings</a>
       {% if json.is_none() %}
       <button
         type="submit"
