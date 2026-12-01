@@ -1,4 +1,4 @@
-#!/usr/bin/env node --no-warnings
+#!/usr/bin/env node
 
 /*
  * This Source Code Form is subject to the terms of the Mozilla Public
@@ -7,7 +7,7 @@
  */
 
 /*
- * Copyright 2025 MNX Cloud, Inc.
+ * Copyright 2026 MNX Cloud, Inc.
  */
 
 const { join } = require('node:path')
@@ -52,8 +52,8 @@ const cmd = {
     const vm = getPayload()
     vm.v = 1
     vm.hvm = false
-    vm.autoboot = vm.autoboot === undefined
-    vm.firewall_enabled = vm.firewall_enabled !== undefined
+    vm.autoboot = vm.autoboot === undefined ? true : vm.autoboot
+    vm.firewall_enabled = vm.firewall_enabled === undefined ? false : vm.firewall_enabled
     vm.billing_id = vm.billing_id || '00000000-0000-0000-0000-000000000000'
     vm.owner_uuid = vm.owner_uuid || '00000000-0000-0000-0000-000000000000'
     vm.ram = vm.ram || vm.max_physical_memory || 256
@@ -172,7 +172,7 @@ const cmd = {
   info: ([uuid]) => {
     const vm = getPayload(uuid)
 
-    if (vm.brand !== 'bhyve' || vm.brand !== 'kvm') {
+    if (vm.brand === 'bhyve' || vm.brand === 'kvm') {
       console.log(JSON.stringify({
         vnc: {
           host: '127.0.0.1',
@@ -181,7 +181,7 @@ const cmd = {
         }
       }))
     } else {
-      console.error(`Unable to get VM info for VM ${uuid}: no info types supported for brand ${vm.brand}`)
+      fatal(`Unable to get VM info for VM ${uuid}: no info types supported for brand ${vm.brand}`)
     }
   }
 }
