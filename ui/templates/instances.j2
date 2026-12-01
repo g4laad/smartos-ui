@@ -4,7 +4,7 @@
   License, v. 2.0. If a copy of the MPL was not distributed with this
   file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
-  Copyright 2024 MNX Cloud, Inc.
+  Copyright 2026 MNX Cloud, Inc.
 
 #}
 {%- import "macros/icons.j2" as icons -%}
@@ -22,6 +22,7 @@
     {% if image_count > 0 %}
       <div class="flex flex-1 items-center justify-end gap-x-6 mb-10 my-10">
         <a
+          href="/provision"
           data-hx-get="/provision"
           data-hx-target="#main"
           data-hx-select="#content"
@@ -43,8 +44,7 @@
     {% endif %}
   </header>
 
-  {% if (instances.len() > 0) %}
-    <header>
+    <header id="instance-summary">
       <div class="grid grid-cols-1 bg-gray-700/10 sm:grid-cols-2 lg:grid-cols-4">
         <div class="border-t border-b border-white/5 py-6 px-4 sm:px-6 lg:px-8">
           <p class="text-sm font-medium leading-6 text-gray-400">
@@ -94,13 +94,12 @@
         </div>
       </div>
     </header>
-  {% endif %}
 
   <main>
     {% if image_count < 1 %}
       {% include "include/no_images.j2" %}
     {% endif %}
-    {% if instances.len() > 0 %}
+      <label for="filter-instances" class="sr-only">Filter instances</label>
       {% call icons::search("text-slate-500 w-6 h-6 ml-2 mt-2 inline-block float-left") %}
       <div class="grid grid-cols-4">
         <input
@@ -111,24 +110,22 @@
           class="filterable bg-transparent border-0 text-white focus:ring-0 sm:text-sm sm:leading-6 col-span-1"/>
         {% call icons::close("hidden text-slate-500 w-6 h-6 mt-2 cursor-pointer inline-block filter-clear col-span-1") %}
       </div>
-    {% endif %}
     <div class="px-4 sm:px-6 lg:px-8">
       <div class="flow-root">
         <div class="-mx-4 -my-2 sm:-mx-6 lg:-mx-8">
           <div
             id="instance-list"
-            {% if instances.len() > 0 %}
-              data-hx-get="/instances?reload=true"
-              data-hx-trigger="every 7s"
-              data-hx-target="#instance-list"
-              data-hx-select="#instance-list"
-              data-hx-swap="outerHTML"
-            {% endif %}
+            data-hx-get="/instances?reload=true"
+            data-hx-trigger="every 7s"
+            data-hx-target="#instance-list"
+            data-hx-select="#instance-list > *"
+            data-hx-select-oob="#instance-summary"
+            data-hx-swap="innerHTML"
             class="inline-block min-w-full py-2 align-middle">
             {% if instances.len() < 1 && image_count > 0 %}
               {% include "include/no_instances.j2" %}
-            {% else if instances.len() > 0 %}
-              <table class="sortable w-full whitespace-nowrap text-left">
+            {% endif %}
+              <table class="{% if instances.is_empty() %}hidden {% endif %}sortable w-full whitespace-nowrap text-left">
                 <colgroup>
                   <col class="w-full sm:w-4/12">
                   <col class="lg:w-1/12">
@@ -150,15 +147,15 @@
                 </thead>
                 <tbody id="provisioned-instances" class="divide-y divide-white/5">
                   {% for (instance, image) in instances %}
-                  <tr
-                    data-hx-get="/instances/{{instance.uuid}}"
-                    data-hx-target="#main"
-                    data-hx-select="#content"
-                    data-hx-swap="innerHTML"
-                    class="hover:bg-gray-800 cursor-pointer">
+                  <tr class="hover:bg-gray-800">
                     <td class="py-4 pl-4 pr-8 sm:pl-6 lg:pl-8">
                       <div class="flex items-center gap-x-4">
-                        <div class="truncate text-sm font-medium leading-6 text-white filter-subject">{{instance.alias}}</div>
+                        <a
+                          href="/instances/{{instance.uuid}}"
+                          data-hx-get="/instances/{{instance.uuid}}"
+                          data-hx-target="#main"
+                          data-hx-select="#content"
+                          class="truncate text-sm font-medium leading-6 text-white underline hover:text-gray-300 filter-subject">{{instance.alias}}</a>
                       </div>
                     </td>
                     <td class="py-4 pl-0 pr-4 text-sm leading-6 text-gray-400 sm:table-cell sm:pr-6 lg:pr-8 filter-subject">{{instance.brand}}</td>
@@ -168,6 +165,9 @@
                       {% else %}
                         <a
                           href="/images/{{instance.image_uuid}}"
+                          data-hx-get="/images/{{instance.image_uuid}}"
+                          data-hx-target="#main"
+                          data-hx-select="#content"
                           class="text-sm underline hover:text-gray-300 filter-subject">{{image}}</a>
                       {% endif %}
                     </td>
@@ -231,11 +231,10 @@
                   {% endfor %}
                 </tbody>
               </table>
-            {% endif %}
           </div>
         </div>
       </div>
     </div>
-  </div>
+  </main>
 </div>
 {% endblock %}

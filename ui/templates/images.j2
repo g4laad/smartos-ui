@@ -4,7 +4,7 @@
   License, v. 2.0. If a copy of the MPL was not distributed with this
   file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
-  Copyright 2024 MNX Cloud, Inc.
+  Copyright 2026 MNX Cloud, Inc.
 
 #}
 {%- import "macros/icons.j2" as icons -%}
@@ -19,6 +19,7 @@
     </h1>
     <div class="flex flex-1 items-center justify-end gap-x-6 mb-10 my-10">
       <a
+        href="/import"
         data-hx-get="/import"
         data-hx-target="#main"
         data-hx-select="#content"
@@ -41,9 +42,11 @@
 
   <main>
     {% if !images.is_empty() %}
+      <label for="filter-images" class="sr-only">Filter installed images</label>
       {% call icons::search("text-slate-500 w-6 h-6 ml-2 mt-2 inline-block float-left") %}
       <div class="grid grid-cols-4">
         <input
+          id="filter-images"
           type="search"
           data-rows="#installed-images tr"
           placeholder="Filter installed images..."
@@ -78,14 +81,15 @@
                 </thead>
                 <tbody id="installed-images" class="divide-y divide-white/5">
                   {% for image in images %}
-                  <tr
-                    data-hx-get="/images/{{image.manifest.uuid}}"
-                    data-hx-target="#main"
-                    data-hx-select="#content"
-                    class="hover:bg-gray-800 cursor-pointer">
+                  <tr class="hover:bg-gray-800">
                     <td class="py-4 pl-4 pr-8 sm:pl-6 lg:pl-8">
                       <div class="flex items-center gap-x-4">
-                        <div class="truncate text-sm font-medium leading-6 text-white filter-subject">{{image.manifest.name}}</div>
+                        <a
+                          href="/images/{{image.manifest.uuid}}"
+                          data-hx-get="/images/{{image.manifest.uuid}}"
+                          data-hx-target="#main"
+                          data-hx-select="#content"
+                          class="truncate text-sm font-medium leading-6 text-white underline hover:text-gray-300 filter-subject">{{image.manifest.name}}</a>
                       </div>
                     </td>
                     <td class="py-4 pl-0 pr-4 text-sm leading-6 text-gray-400 sm:table-cell sm:pr-6 lg:pr-8">{{image.manifest.uuid}}</td>
