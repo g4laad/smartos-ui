@@ -36,6 +36,7 @@ pub async fn post_provision_index(
     let req = request_body.into_inner();
     let PayloadContainer { uuid } =
         serde_json::from_str(&req.payload).map_err(to_bad_request)?;
+    let _mutation = ctx.context().mutations.acquire(uuid)?;
     let out = ctx
         .context()
         .runner
@@ -92,6 +93,7 @@ pub async fn delete_by_id(
 ) -> Result<Response<Body>, HttpError> {
     require_auth(&ctx)?;
     let req = path_params.into_inner();
+    let _mutation = ctx.context().mutations.acquire(req.id)?;
     let (_, stderr) = exec(
         &ctx,
         "vmadm",
@@ -115,6 +117,7 @@ pub async fn stop_by_id(
 ) -> Result<Response<Body>, HttpError> {
     require_auth(&ctx)?;
     let req = path_params.into_inner();
+    let _mutation = ctx.context().mutations.acquire(req.id)?;
     let (_, stderr) = exec(
         &ctx,
         "vmadm",
@@ -138,6 +141,7 @@ pub async fn start_by_id(
 ) -> Result<Response<Body>, HttpError> {
     require_auth(&ctx)?;
     let req = path_params.into_inner();
+    let _mutation = ctx.context().mutations.acquire(req.id)?;
     let (_, stderr) = exec(
         &ctx,
         "vmadm",

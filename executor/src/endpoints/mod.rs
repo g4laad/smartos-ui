@@ -48,6 +48,7 @@ pub struct Context {
     pub import_queue: Arc<Mutex<HashMap<Uuid, Image>>>,
     pub hash_permits: Arc<Semaphore>,
     pub runner: CommandRunner,
+    pub mutations: crate::mutation::MutationSet,
     token: ExecutorToken,
     command_directory: Option<PathBuf>,
 }
@@ -62,6 +63,7 @@ impl Context {
             import_queue: Arc::new(Mutex::new(HashMap::new())),
             hash_permits: Arc::new(Semaphore::new(2)),
             runner: CommandRunner::new(),
+            mutations: crate::mutation::MutationSet::default(),
             command_directory: None,
         }
     }

@@ -516,3 +516,79 @@ fn startup_rejects_missing_malformed_or_unsafe_credentials() {
         assert!(!stderr.contains(TOKEN));
     }
 }
+
+#[tokio::test]
+async fn conflicting_vm_mutations_are_rejected_without_commands() {
+    let fixture = Fixture::new();
+    let context = fixture.context();
+    let mutations = context.mutations.clone();
+    let guard = mutations.acquire(ID.parse().unwrap()).unwrap();
+    let (server, _) = serve(context);
+    let good = format!("Bearer {TOKEN}");
+    for (method, path, body) in [
+        (
+            Method::POST,
+            "/provision".to_owned(),
+            serde_json::json!({"payload":format!("{{\"uuid\":\"{ID}\"}}")})
+                .to_string(),
+        ),
+        (Method::DELETE, format!("/instance/{ID}"), String::new()),
+        (Method::POST, format!("/instance/{ID}/start"), String::new()),
+        (Method::POST, format!("/instance/{ID}/stop"), String::new()),
+    ] {
+        assert_eq!(
+            request(server.local_addr(), method, &path, &body, &[&good])
+                .await
+                .0,
+            StatusCode::CONFLICT,
+            "{path}"
+        );
+    }
+    assert!(!fixture.root.join("calls").exists());
+    assert_eq!(
+        request(
+            server.local_addr(),
+            Method::POST,
+            "/instance/00000000-0000-0000-0000-000000000102/start",
+            "",
+            &[&good]
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    drop(guard);
+    assert_eq!(
+        request(
+            server.local_addr(),
+            Method::POST,
+            &format!("/instance/{ID}/start"),
+            "",
+            &[&good]
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    server.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn failed_mutations_release_vm_ownership() {
+    let fixture = Fixture::new();
+    fixture.script("vmadm", "printf 'native failure' >&2; exit 1");
+    let (server, _) = serve(fixture.context());
+    let good = format!("Bearer {TOKEN}");
+    for _ in 0..2 {
+        let (status, _) = request(
+            server.local_addr(),
+            Method::POST,
+            &format!("/instance/{ID}/start"),
+            "",
+            &[&good],
+        )
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    server.close().await.unwrap();
+}
