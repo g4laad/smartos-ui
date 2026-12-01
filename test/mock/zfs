@@ -1,0 +1,92 @@
+#!/usr/bin/env node
+
+/*
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ *
+ * Copyright 2026 MNX Cloud, Inc.
+ */
+
+const { join } = require('node:path')
+const { readdirSync, readFileSync } = require('node:fs')
+const args = process.argv.slice(2)
+const listing = JSON.stringify(args) === JSON.stringify([
+  'list', '-Hp', '-t', 'filesystem,volume', '-o', 'name,type'
+])
+const baseProperties = 'used,available,referenced,quota,refquota,reservation,refreservation,usedbysnapshots,usedbydataset,usedbychildren,usedbyrefreservation,volsize,origin,mountpoint'
+const logicalProperties = 'logicalused,logicalreferenced'
+const requested = args[6]
+const properties = JSON.stringify(args.slice(0, 6)) === JSON.stringify([
+  'get', '-Hp', '-o', 'name,property,value', '-t', 'filesystem,volume'
+]) && args.length === 7 && [baseProperties, logicalProperties].includes(requested)
+if (!listing && !properties) {
+  console.error('mock zfs: only fixed read-only dataset list/get commands are supported')
+  process.exit(2)
+}
+const scenario = process.env.SMARTOS_UI_STORAGE_FIXTURE || 'normal'
+if (scenario === 'failure' || (scenario === 'properties-failure' && properties)) {
+  console.error('cannot read datasets: fixture I/O error')
+  process.exit(1)
+}
+if (scenario === 'unsupported' && requested === logicalProperties) {
+  console.error('invalid property: logicalused')
+  process.exit(1)
+}
+if (scenario === 'empty') process.exit(0)
+
+const datasets = new Map()
+function add (name, type, mountpoint = '-', origin = '-') {
+  if (!name || datasets.has(name)) return
+  datasets.set(name, { type, mountpoint, origin })
+}
+add('zones', 'filesystem', '/zones')
+add('archive', 'filesystem', '/archive')
+add('archive/images/base', 'filesystem', '/archive/images/base')
+add('archive/unmapped', 'filesystem', '/archive/unmapped', 'archive/images/base@final')
+add('archive/unmapped/data', 'filesystem', '/archive/unmapped/data')
+add('archive/unmapped-volume', 'volume')
+add('tank', 'filesystem', '/tank')
+// Native fixture configuration supplies the observed names; never infer a
+// dataset or disk name from a VM UUID.
+const root = join(__dirname, '..', 'data', 'db', 'vm')
+for (const file of readdirSync(root).filter(file => file.endsWith('.json'))) {
+  const vm = JSON.parse(readFileSync(join(root, file), 'utf8'))
+  add(vm.zfs_filesystem, 'filesystem', vm.zonepath || '-')
+  for (const name of vm.datasets || []) add(name, 'filesystem', `/${name}`)
+  for (const disk of vm.disks || []) {
+    const path = disk.path || ''
+    const name = disk.zfs_filesystem || path.replace(/^\/dev\/zvol\/(?:r?dsk)\//, '')
+    if (disk.zfs_filesystem || path.startsWith('/dev/zvol/rdsk/') || path.startsWith('/dev/zvol/dsk/')) {
+      add(name, 'volume')
+    }
+  }
+}
+for (const [name, dataset] of datasets) {
+  if (listing) {
+    console.log(`${name}\t${dataset.type}`)
+    continue
+  }
+  const values = {
+    used: '9437184',
+    available: '1099502190592',
+    referenced: '4194304',
+    logicalused: '18874368',
+    logicalreferenced: '8388608',
+    quota: '0',
+    refquota: '0',
+    reservation: '0',
+    refreservation: '1048576',
+    usedbysnapshots: '1048576',
+    usedbydataset: '4194304',
+    usedbychildren: '3145728',
+    usedbyrefreservation: '1048576',
+    volsize: dataset.type === 'volume' ? '21474836480' : '-',
+    origin: dataset.origin,
+    mountpoint: dataset.mountpoint
+  }
+  for (const [property, value] of Object.entries(values)) {
+    if (!requested.split(',').includes(property)) continue
+    console.log(`${name}\t${property}\t${value}`)
+  }
+}

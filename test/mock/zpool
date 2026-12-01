@@ -27,9 +27,21 @@ if (scenario === 'empty') {
   process.exit(0)
 }
 if (listing) {
+  console.log('zones\t549755813888\t137438953472\t412316860416\tONLINE')
   console.log('tank\t1099511627776\t274877906944\t824633720832\tONLINE')
   console.log('archive\t2199023255552\t1099511627776\t1099511627776\tDEGRADED')
 } else {
+  console.log(`  pool: zones
+ state: ONLINE
+  scan: none requested
+config:
+
+        NAME        STATE     READ WRITE CKSUM
+        zones       ONLINE       0     0     0
+          c2t0d0    ONLINE       0     0     0
+
+errors: No known data errors
+`)
   console.log(`  pool: tank
  state: ONLINE
   scan: scrub repaired 0 in 0h3m with 0 errors on Sun Nov 29 10:00:00 2026

@@ -94,3 +94,21 @@ test('reboot preserves running VM configuration and rejects stopped VMs', async 
   await assert.rejects(f.run('reboot', uuid), /not running/)
   assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), vm)
 })
+
+test('storage lookup returns actual dataset paths without guest metadata', async (t) => {
+  const f = await fixture(t)
+  const uuid = '00000000-0000-0000-0000-000000000004'
+  const storage = {
+    uuid,
+    alias: 'unusual-layout',
+    zfs_filesystem: 'tank/custom-root',
+    disks: [{ path: '/dev/zvol/rdsk/archive/external-disk' }],
+    datasets: ['archive/delegated']
+  }
+  await writeFile(join(f.root, 'data/db/vm', `${uuid}.json`), JSON.stringify({
+    ...storage, customer_metadata: { password: 'must-not-leak' }, internal_metadata: { secret: true }
+  }))
+  const result = await f.run('lookup', '-j', '-o', 'uuid,alias,zfs_filesystem,zonepath,datasets,disks,filesystems')
+  assert.deepEqual(JSON.parse(result.stdout), [storage])
+  await assert.rejects(f.run('lookup', '-j', '-o', 'customer_metadata'), /fixed storage lookup/)
+})

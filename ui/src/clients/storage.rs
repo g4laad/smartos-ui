@@ -6,10 +6,19 @@
  * Copyright 2026 MNX Cloud, Inc.
  */
 
-use smartos_shared::storage::PoolReport;
+use smartos_shared::storage::{DatasetReport, PoolReport};
 
 impl super::ExecutorClient {
     pub async fn get_pools(&self) -> Result<PoolReport, reqwest::Error> {
         self.get("storage/pools").send().await?.error_for_status()?.json().await
+    }
+
+    pub async fn get_datasets(&self) -> Result<DatasetReport, reqwest::Error> {
+        self.get("storage/datasets")
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await
     }
 }

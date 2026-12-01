@@ -219,6 +219,7 @@ fn routes() -> Vec<(Method, String, String)> {
         (Method::GET, "/ping".into(), "".into()),
         (Method::GET, "/config/gz".into(), "".into()),
         (Method::GET, "/storage/pools".into(), "".into()),
+        (Method::GET, "/storage/datasets".into(), "".into()),
     ]
 }
 

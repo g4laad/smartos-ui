@@ -11,10 +11,10 @@
 <div id="content">
   <header class="header-bg top-0 z-40 flex h-16 shrink-0 items-center justify-between border-b border-white/10 px-4 shadow-sm sm:px-6 lg:px-8">
     <h1 class="text-xl font-semibold text-white">Storage</h1>
-    <a href="/storage" data-hx-get="/storage" data-hx-target="#main" data-hx-select="#content" class="rounded-md px-3 py-2 text-sm text-white ring-1 ring-white/20">Refresh pools</a>
+    <a href="/storage" data-hx-get="/storage" data-hx-target="#main" data-hx-select="#content" class="rounded-md px-3 py-2 text-sm text-white ring-1 ring-white/20">Refresh storage</a>
   </header>
   <div class="mx-auto space-y-6 p-8 text-gray-300">
-    <p>Read-only imported pool health and capacity. Refresh collects new observations; no storage changes are made.</p>
+    <p>Read-only imported pool health, capacity and dataset accounting. Refresh collects new observations; no storage changes are made.</p>
     {% match load_error %}
       {% when Some with (error) %}
         <section role="alert" class="text-red-400"><h2>Storage unavailable</h2><p>{{error}}</p></section>
@@ -79,6 +79,70 @@
         </section>
       {% when None %}
     {% endmatch %}
+    <section class="space-y-4">
+      <h2 class="text-lg font-semibold text-white">Filesystems and volumes</h2>
+      <p>ZFS-accounted usage is not guest filesystem usage. Volume virtual capacity is configured block-device size, not allocated storage or free space inside a guest.</p>
+      <p>Dataset used and logical used include descendants. Parent and child rows overlap; do not sum them. Available space is shared and constrained by pool space, quotas and reservations, not guaranteed independent capacity.</p>
+      <p>All numeric properties below are bytes. A native quota or reference quota of 0 means no limit; a reservation of 0 means no reserved space. Missing or unsupported properties are unavailable, never assumed zero.</p>
+      {% match datasets_load_error %}
+        {% when Some with (error) %}
+          <div role="alert" class="text-red-400"><h3>Dataset inventory unavailable</h3><p>{{error}}</p></div>
+        {% when None %}
+      {% endmatch %}
+      {% match datasets %}
+        {% when Some with (sample) %}
+          <p>Dataset collection started: <time datetime="{{sample.sampled_at}}">{{sample.sampled_at}}</time> (UTC). VM configuration and ZFS reads are separate observations.</p>
+          {% match sample.inventory_error %}
+            {% when Some with (error) %}
+              <div role="alert" class="text-red-400"><h3>Dataset inventory unavailable</h3><p>{{error}}</p></div>
+            {% when None %}
+              {% if sample.datasets.is_empty() %}<p>No filesystems or volumes were found.</p>{% endif %}
+          {% endmatch %}
+          {% match sample.properties_error %}
+            {% when Some with (error) %}
+              <div role="alert" class="text-red-400"><h3>Dataset properties unavailable or incomplete</h3><p>{{error}}</p></div>
+            {% when None %}
+          {% endmatch %}
+          {% match sample.associations_error %}
+            {% when Some with (error) %}
+              <div role="alert" class="text-red-400"><h3>VM associations unavailable</h3><p>{{error}}</p></div>
+            {% when None %}
+          {% endmatch %}
+          {% for dataset in sample.datasets %}
+            <article class="space-y-3 rounded-md border border-white/10 p-4">
+              <h3 class="font-semibold text-white">{{dataset.name}} ({{dataset.kind}})</h3>
+              <p>Mountpoint: {% match dataset.mountpoint %}{% when Some with (mountpoint) %}{{mountpoint}}{% when None %}Unavailable or not applicable{% endmatch %}</p>
+              <p>Clone origin: {{dataset.origin}}</p>
+              <dl class="grid gap-2 sm:grid-cols-2">
+                {% for (label, value) in dataset.usage.values() %}
+                  <div><dt class="text-gray-400">{{label}}</dt><dd>{{value}}</dd></div>
+                {% endfor %}
+              </dl>
+              <h4 class="font-semibold">Observed VM associations</h4>
+              {% if dataset.vms.is_empty() %}
+                {% if sample.associations_error.is_some() %}
+                  <p>Unavailable: VM configuration could not be collected.</p>
+                {% else %}
+                  <p>No observed VM association. This dataset remains visible.</p>
+                {% endif %}
+              {% else %}
+                <ul>
+                  {% for vm in dataset.vms %}
+                    <li><a href="/instances/{{vm.uuid}}" class="underline">{% match vm.alias %}{% when Some with (alias) %}{{alias}} — {% when None %}{% endmatch %}{{vm.uuid}}</a>: {{vm.evidence}}</li>
+                  {% endfor %}
+                </ul>
+              {% endif %}
+            </article>
+          {% endfor %}
+          {% if !sample.inventory_stderr.text.is_empty() %}<h3>Native dataset inventory messages</h3><pre class="overflow-x-auto whitespace-pre-wrap">{{sample.inventory_stderr.text}}</pre>{% endif %}
+          {% if sample.inventory_stderr.truncated %}<p role="alert">Dataset inventory messages truncated at 64 KiB.</p>{% endif %}
+          {% if !sample.properties_stderr.text.is_empty() %}<h3>Native dataset property messages</h3><pre class="overflow-x-auto whitespace-pre-wrap">{{sample.properties_stderr.text}}</pre>{% endif %}
+          {% if sample.properties_stderr.truncated %}<p role="alert">Dataset property messages truncated at 64 KiB.</p>{% endif %}
+          {% if !sample.associations_stderr.text.is_empty() %}<h3>Native VM inventory messages</h3><pre class="overflow-x-auto whitespace-pre-wrap">{{sample.associations_stderr.text}}</pre>{% endif %}
+          {% if sample.associations_stderr.truncated %}<p role="alert">VM inventory messages truncated at 64 KiB.</p>{% endif %}
+        {% when None %}
+      {% endmatch %}
+    </section>
   </div>
 </div>
 {% endblock %}

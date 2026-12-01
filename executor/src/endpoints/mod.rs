@@ -143,6 +143,7 @@ pub fn api_description() -> Result<ApiDescription<Context>, String> {
     api.register(instance::info_by_id)?;
     api.register(lifecycle::post_reboot)?;
     api.register(storage::get_pools)?;
+    api.register(storage::get_datasets)?;
     api.register(nictag::get_index)?;
     api.register(get_ping)?;
     api.register(config::get_gz_index)?;

@@ -11,7 +11,7 @@
  */
 
 const { join } = require('node:path')
-const { readFileSync, writeFileSync, unlinkSync } = require('node:fs')
+const { readFileSync, readdirSync, writeFileSync, unlinkSync } = require('node:fs')
 
 const root = join(__dirname, '..', 'data', 'db', 'vm')
 
@@ -49,6 +49,17 @@ function randInt () {
 
 const cmd = {
   get: ([uuid]) => console.log(JSON.stringify(getPayload(uuid))),
+  lookup: (args) => {
+    const fields = ['uuid', 'alias', 'zfs_filesystem', 'zonepath', 'datasets', 'disks', 'filesystems']
+    if (JSON.stringify(args) !== JSON.stringify(['-j', '-o', fields.join(',')])) {
+      fatal('Only the fixed storage lookup projection is supported by this mock')
+    }
+    const vms = readdirSync(root).filter(name => name.endsWith('.json')).map(name => {
+      const vm = getPayload(name.slice(0, -5))
+      return Object.fromEntries(fields.filter(field => vm[field] !== undefined).map(field => [field, vm[field]]))
+    })
+    console.log(JSON.stringify(vms))
+  },
   reboot: ([uuid]) => {
     const vm = getPayload(uuid)
     if (vm.state !== 'running') fatal(`Cannot reboot VM ${uuid}: not running`)
