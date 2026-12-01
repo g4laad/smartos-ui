@@ -16,6 +16,7 @@ pub mod images;
 pub mod instances;
 pub mod login;
 pub mod lifecycle;
+pub mod storage;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -154,6 +155,7 @@ pub fn api_description() -> Result<dropshot::ApiDescription<Context>, String> {
     api.register(instances::post_provision_validate)?;
     api.register(images::get_index)?;
     api.register(lifecycle::post_reboot)?;
+    api.register(storage::get_index)?;
     api.register(images::get_by_id)?;
     api.register(images::delete_by_id)?;
     api.register(images::get_import_index)?;

@@ -1,0 +1,84 @@
+{#
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at http://mozilla.org/MPL/2.0/.
+
+  Copyright 2026 MNX Cloud, Inc.
+#}
+{% extends "layout/authed.j2" %}
+{% block title %}{{title}}{% endblock %}
+{% block content %}
+<div id="content">
+  <header class="header-bg top-0 z-40 flex h-16 shrink-0 items-center justify-between border-b border-white/10 px-4 shadow-sm sm:px-6 lg:px-8">
+    <h1 class="text-xl font-semibold text-white">Storage</h1>
+    <a href="/storage" data-hx-get="/storage" data-hx-target="#main" data-hx-select="#content" class="rounded-md px-3 py-2 text-sm text-white ring-1 ring-white/20">Refresh pools</a>
+  </header>
+  <div class="mx-auto space-y-6 p-8 text-gray-300">
+    <p>Read-only imported pool health and capacity. Refresh collects new observations; no storage changes are made.</p>
+    {% match load_error %}
+      {% when Some with (error) %}
+        <section role="alert" class="text-red-400"><h2>Storage unavailable</h2><p>{{error}}</p></section>
+      {% when None %}
+    {% endmatch %}
+    {% match report %}
+      {% when Some with (sample) %}
+        <p>Collection started: <time datetime="{{sample.sampled_at}}">{{sample.sampled_at}}</time> (UTC). Commands are separate observations, not an atomic snapshot.</p>
+        <section class="space-y-4">
+          <h2 class="text-lg font-semibold text-white">Imported pools</h2>
+          {% match sample.capacity_error %}
+            {% when Some with (error) %}
+              <div role="alert" class="text-red-400"><h3>Pool capacity unavailable</h3><p>{{error}}</p></div>
+            {% when None %}
+              {% if sample.pools.is_empty() %}
+                <p>No imported pools were found.</p>
+              {% else %}
+                <div class="overflow-x-auto">
+                  <table class="w-full text-left text-sm">
+                    <thead><tr class="border-b border-white/10"><th class="p-2">Pool</th><th class="p-2">Health</th><th class="p-2">Capacity (bytes)</th><th class="p-2">Allocated (bytes)</th><th class="p-2">Free (bytes)</th></tr></thead>
+                    <tbody>
+                      {% for pool in sample.pools %}
+                        <tr class="border-b border-white/10">
+                          <th class="p-2">{{pool.name}}</th>
+                          <td class="p-2">{{pool.health}}</td>
+                          <td class="p-2">{% match pool.size_bytes %}{% when Some with (bytes) %}{{bytes}}{% when None %}Unavailable{% endmatch %}</td>
+                          <td class="p-2">{% match pool.allocated_bytes %}{% when Some with (bytes) %}{{bytes}}{% when None %}Unavailable{% endmatch %}</td>
+                          <td class="p-2">{% match pool.free_bytes %}{% when Some with (bytes) %}{{bytes}}{% when None %}Unavailable{% endmatch %}</td>
+                        </tr>
+                      {% endfor %}
+                    </tbody>
+                  </table>
+                </div>
+              {% endif %}
+          {% endmatch %}
+          {% if !sample.capacity_stderr.text.is_empty() %}
+            <h3>Native capacity messages</h3>
+            <pre class="overflow-x-auto whitespace-pre-wrap">{{sample.capacity_stderr.text}}</pre>
+          {% endif %}
+          {% if sample.capacity_stderr.truncated %}<p role="alert">Capacity messages truncated at 64 KiB.</p>{% endif %}
+        </section>
+        <section class="space-y-4">
+          <h2 class="text-lg font-semibold text-white">Device, scan and error diagnostics</h2>
+          <p>Raw <code>zpool status -v</code> for all imported pools. Native health, device read/write/checksum errors, scan progress and known data errors are preserved without interpretation.</p>
+          {% match sample.diagnostics.error %}
+            {% when Some with (error) %}
+              <div role="alert" class="text-red-400"><h3>Pool diagnostics unavailable or incomplete</h3><p>{{error}}</p></div>
+            {% when None %}
+          {% endmatch %}
+          {% if !sample.diagnostics.stdout.text.is_empty() %}
+            <pre class="overflow-x-auto whitespace-pre-wrap">{{sample.diagnostics.stdout.text}}</pre>
+          {% endif %}
+          {% if sample.diagnostics.stdout.truncated %}<p role="alert">Native status output truncated at 64 KiB; later diagnostics may be missing.</p>{% endif %}
+          {% if !sample.diagnostics.stderr.text.is_empty() %}
+            <h3>Native status messages</h3>
+            <pre class="overflow-x-auto whitespace-pre-wrap">{{sample.diagnostics.stderr.text}}</pre>
+          {% endif %}
+          {% if sample.diagnostics.stderr.truncated %}<p role="alert">Native status messages truncated at 64 KiB.</p>{% endif %}
+          {% if sample.diagnostics.error.is_none() && sample.diagnostics.stdout.text.is_empty() && sample.diagnostics.stderr.text.is_empty() %}
+            <p>No native status diagnostics were returned.</p>
+          {% endif %}
+        </section>
+      {% when None %}
+    {% endmatch %}
+  </div>
+</div>
+{% endblock %}

@@ -1,0 +1,59 @@
+#!/usr/bin/env node
+
+/*
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ *
+ * Copyright 2026 MNX Cloud, Inc.
+ */
+
+const args = process.argv.slice(2)
+const scenario = process.env.SMARTOS_UI_STORAGE_FIXTURE || 'normal'
+const listing = JSON.stringify(args) === JSON.stringify([
+  'list', '-Hp', '-o', 'name,size,alloc,free,health'
+])
+const status = JSON.stringify(args) === JSON.stringify(['status', '-v'])
+if (!listing && !status) {
+  console.error('mock zpool: only fixed read-only list/status commands are supported')
+  process.exit(2)
+}
+if (scenario === 'failure' || (scenario === 'status-failure' && status)) {
+  console.error('cannot open storage: fixture I/O error')
+  process.exit(1)
+}
+if (scenario === 'empty') {
+  if (status) console.error('no pools available')
+  process.exit(0)
+}
+if (listing) {
+  console.log('tank\t1099511627776\t274877906944\t824633720832\tONLINE')
+  console.log('archive\t2199023255552\t1099511627776\t1099511627776\tDEGRADED')
+} else {
+  console.log(`  pool: tank
+ state: ONLINE
+  scan: scrub repaired 0 in 0h3m with 0 errors on Sun Nov 29 10:00:00 2026
+config:
+
+        NAME        STATE     READ WRITE CKSUM
+        tank        ONLINE       0     0     0
+          c0t0d0    ONLINE       0     0     0
+
+errors: No known data errors
+
+  pool: archive
+ state: DEGRADED
+status: One or more devices has experienced an error.
+  scan: resilver in progress since Tue Dec 1 08:00:00 2026
+config:
+
+        NAME        STATE     READ WRITE CKSUM
+        archive     DEGRADED     0     2     7
+          mirror-0  DEGRADED     0     0     0
+            c1t0d0  ONLINE       0     0     0
+            c1t1d0  UNAVAIL      0     2     7
+
+errors: Permanent errors have been detected in the following files:
+
+        archive/example:<unavailable>`)
+}

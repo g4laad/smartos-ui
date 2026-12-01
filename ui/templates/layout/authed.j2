@@ -51,6 +51,14 @@
                   Images
                 </a>
               </li>
+              <li>
+                <a href="/storage"
+                  data-hx-get="/storage"
+                  class="{% if title == "Storage" %}{{active}}{% else %}{{inactive}}{% endif %} group flex gap-x-3 rounded-md p-2 text-sm leading-6 font-semibold cursor-pointer main-nav">
+                  {% call icons::box("") %}
+                  Storage
+                </a>
+              </li>
               <li class="pt-2 border-t border-white/10">
                 <a href="/config/gz"
                   data-hx-get="/config/gz"

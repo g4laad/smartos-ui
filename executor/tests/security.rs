@@ -218,6 +218,7 @@ fn routes() -> Vec<(Method, String, String)> {
         (Method::GET, "/nictag".into(), "".into()),
         (Method::GET, "/ping".into(), "".into()),
         (Method::GET, "/config/gz".into(), "".into()),
+        (Method::GET, "/storage/pools".into(), "".into()),
     ]
 }
 
