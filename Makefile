@@ -78,7 +78,7 @@ clean-mock-db:
 fmt-js: $(NPM_INSTALLED)
 	cd ui/assets && npm run fmt
 
-.PHONY: lint-js fmt-check test-delivery
+.PHONY: lint-js fmt-check test-delivery test-features
 lint-js: $(NPM_INSTALLED)
 	cd ui/assets && npm run lint
 
@@ -86,7 +86,15 @@ fmt-check: | $(CARGO_EXEC)
 	$(CARGO) fmt --all -- --check
 
 test-delivery: $(NPM_INSTALLED)
-	node --test test/build.test.cjs test/mock-vmadm.test.cjs test/delivery.test.cjs test/delivery-wrappers.test.cjs test/provision-payload.test.cjs
+	node --test test/build.test.cjs test/mock-vmadm.test.cjs test/delivery.test.cjs test/delivery-wrappers.test.cjs test/provision-payload.test.cjs test/settings/mock-settings.test.cjs
+
+test-features: assets | $(CARGO_EXEC)
+	$(CARGO) test --locked -p smartos_shared --lib settings::tests
+	$(CARGO) test --locked -p smartos_ui_executor --test storage --test settings --test security
+	$(CARGO) test --locked -p smartos_ui --lib endpoints::storage::tests
+	$(CARGO) test --locked -p smartos_ui --lib endpoints::settings::tests
+	$(CARGO) test --locked -p smartos_ui --lib endpoints::lifecycle::tests
+	node --test test/mock-vmadm.test.cjs test/settings/mock-settings.test.cjs
 
 .PHONY: all
 all: release_build

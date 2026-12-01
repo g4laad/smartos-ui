@@ -58,6 +58,38 @@ Provisioning forms reuse image and NIC-tag inventory for `EXEC_CACHE` seconds
 deletion/import invalidates it. Other UI inventory views continue fetching
 normally.
 
+### Storage and instance controls
+
+**Storage** shows imported pool health, exact byte capacity, device/scan/error
+diagnostics, and filesystem/volume accounting. Refresh is read-only. Dataset
+usage includes descendants: parent/child rows overlap and must not be summed.
+Quota, volume capacity, reservations and actual ZFS-accounted usage are distinct;
+host accounting does not report free space inside an HVM guest. Associations
+show observed VM dataset/disk paths; unmapped datasets remain visible. Missing
+properties and failed reads are shown as unavailable, not zero.
+
+On an instance, **Reboot** requests graceful shutdown/restart and reports the
+observed native state, not application readiness. Shutdown may force a halt
+after its native timeout; the UI does not retry with forced reboot.
+
+**Settings** uses a before/after preview and rejects a stale VM configuration or
+state. Only changed fields are sent to native validation and update:
+
+- Alias and autoboot; alias is not the guest hostname.
+- CPU cap in percent of one CPU (100 = one CPU; 0 = unlimited) and CPU shares as
+  relative contention weight, not a CPU reservation.
+- OS-zone physical/locked/swap memory limits in MiB and zone filesystem quota in
+  GiB. Memory limits are live and reductions can disrupt workloads. Quota can
+  only grow or become unlimited (0); an unlimited quota cannot be made finite.
+- Bhyve/KVM guest RAM in MiB and integer vCPU count, only while stopped.
+  Saving does not start/reboot the VM; use the normal Start action separately.
+
+Successful updates re-read native configuration. An uncertain update or failed
+readback requires inspection before retrying. Conflicting operations on the same
+VM through this executor are rejected; direct administrator `vmadm` operations
+can still race. Native validation does not establish spare host capacity or
+successful guest/application activation.
+
 ## Development
 
 The project consists of three workspaces:
@@ -95,6 +127,27 @@ For browser regressions, use
 `test/browser-regressions.js` in that local page and call
 `await window.runSmartosUiRegressions()`. The fixture helper creates an isolated,
 offline inventory; it does not reset repository data.
+
+### Focused feature checks
+
+`make test-features` runs the storage, settings, reboot and executor-security
+regressions plus isolated native-command mocks, without the whole test suite.
+The normal `make test` also includes the settings mock regressions.
+
+For browser settings checks, start a fresh isolated fixture with
+`DEV_FIXTURE_DIR="$(node test/settings/browser-fixture.cjs)" make devrun`.
+Log in, load `test/settings/browser-regressions.js`, then call
+`await window.runSmartosSettingsRegressions()`. The fixture includes stopped
+bhyve/KVM guests for manual RAM/vCPU preview/apply and running-state checks.
+Run fixture scripts only against the isolated local development UI.
+
+Native deployment acceptance requires a disposable SmartOS global zone and
+disposable guests for each supported brand: inspect actual storage accounting,
+exercise reboot, preview/apply settings, verify stale-edit and quota-reduction
+rejection, and verify HVM resource activation after an explicit start. Linux
+mocks and native `vmadm validate` alone do not certify those mutation/activation
+semantics, host capacity, privilege dropping or SMF deployment. Never use an
+existing workload for destructive acceptance checks.
 
 [imgadm]: https://smartos.org/man/8/imgadm
 [vmadm]: https://smartos.org/man/8/vmadm

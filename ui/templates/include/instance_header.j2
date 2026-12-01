@@ -14,7 +14,7 @@
       {{instance.generic.alias.as_deref().unwrap_or(instance.generic.uuid.to_string().as_ref())}}
     </span>
   </h1>
-  <div class="flex flex-1 flex-wrap items-center justify-end gap-3">
+  <div class="flex w-full flex-wrap items-center justify-end gap-3 sm:w-auto sm:flex-1">
       <a href="/instances/{{instance.generic.uuid}}/settings"
         data-hx-get="/instances/{{instance.generic.uuid}}/settings"
         data-hx-target="#main" data-hx-select="#content"

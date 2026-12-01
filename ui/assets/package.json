@@ -10,8 +10,8 @@
     "npm": "10.9.9"
   },
   "scripts": {
-    "fmt": "standard --fix --ignore main.js *.js ../../test/mock/imgadm ../../test/mock/vmadm ../../test/mock/vminfod",
-    "lint": "standard --ignore main.js *.js ../../test/mock/imgadm ../../test/mock/vmadm ../../test/mock/vminfod"
+    "fmt": "standard --fix --ignore main.js *.js ../../test/mock/imgadm ../../test/mock/vmadm ../../test/mock/vminfod ../../test/mock/zpool ../../test/mock/zfs",
+    "lint": "standard --ignore main.js *.js ../../test/mock/imgadm ../../test/mock/vmadm ../../test/mock/vminfod ../../test/mock/zpool ../../test/mock/zfs"
   },
   "dependencies": {
     "@tailwindcss/forms": "^0.5.7",
