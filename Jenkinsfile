@@ -5,7 +5,7 @@
  */
 
 /*
- * Copyright 2025 MNX Cloud, Inc.
+ * Copyright 2026 MNX Cloud, Inc.
  */
 
 @Library('jenkins-joylib@v1.0.8') _
@@ -22,6 +22,14 @@ pipeline {
     }
 
     stages {
+        stage('prerequisites') {
+            steps {
+                sh('git submodule update --init deps/eng')
+                sh('make nodejs')
+                sh('make rust-fetch')
+                sh('test "$(rust/toolchains/1.75.0-x86_64-unknown-illumos-boostrap/bin/rustc --version | cut -d" " -f2)" = 1.75.0')
+            }
+        }
         stage('check') {
             steps{
                 sh('make check')
@@ -30,6 +38,11 @@ pipeline {
         stage('test') {
             steps{
                 sh('make test')
+            }
+        }
+        stage('delivery regressions') {
+            steps {
+                sh('make test-delivery')
             }
         }
         stage('make publish') {

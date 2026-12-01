@@ -14,7 +14,10 @@ RUST_TOOLCHAIN = 1.75.0
 ENGBLD_USE_BUILDIMAGE = false
 ENGBLD_BITS_UPLOAD_IMGAPI = false
 
-ENGBLD_REQUIRE := $(shell git submodule update --init deps/eng)
+ENGINEERING_MAKEFILES := Makefile.defs Makefile.rust.defs Makefile.deps Makefile.targ Makefile.rust.targ
+ifneq ($(words $(wildcard $(addprefix deps/eng/tools/mk/,$(ENGINEERING_MAKEFILES)))),5)
+$(error Missing engineering Makefiles; run git submodule update --init deps/eng)
+endif
 
 include ./deps/eng/tools/mk/Makefile.defs
 include ./deps/eng/tools/mk/Makefile.rust.defs
@@ -27,47 +30,34 @@ RELSTAGEDIR :=		/tmp/$(NAME)-$(STAMP)
 
 SMF_MANIFESTS = smf/manifests/smartos-ui.xml smf/manifests/smartos-ui-executor.xml
 
-J2_FILES ?= $(shell find $(TOP)/ui/templates -name *.j2)
-JS_FILES ?= $(wildcard $(TOP)/ui/assets/*.js)
+J2_FILES ?= $(shell find $(TOP)/ui/templates -type f \( -name '*.j2' -o -name '*.svg' \))
+JS_FILES ?= $(filter-out $(TOP)/ui/assets/main.js,$(wildcard $(TOP)/ui/assets/*.js $(TOP)/ui/assets/*.mjs))
+NPM_INSTALLED = ui/assets/node_modules/.installed
 
-# We need a Node newer than what's available in sdc-node (v6)
-# At least v14 which is available in 21.4.0 is sufficient
 .PHONY: nodejs
-ifeq ($(shell uname -s),SunOS)
 nodejs:
-	pkgin -y in npm
-else
-# On other OSes, assume you have a new enough Node
-nodejs:
-	node --version
-endif
+	@test "$$(node --version)" = v22.23.5 && test "$$(npm --version)" = 10.9.9 || { \
+		echo "Required: Node 22.23.5 with bundled npm 10.9.9. Install from https://nodejs.org/dist/v22.23.5/ and prepend its bin directory to PATH." >&2; exit 1; }
 
-ui/assets/node_modules: ui/assets/package.json ui/assets/package-lock.json
-	cd ui/assets && npm install --omit=dev
+$(NPM_INSTALLED): ui/assets/package.json ui/assets/package-lock.json | nodejs
+	cd ui/assets && npm ci --omit=dev
+	touch $@
 
-	# The npm version available in the Jenkins agent will downgrade the
-	# package-lock version to v1 causing the workspace to be dirty. Once a newer
-	# sdc-node version is available this can be removed (and the pkgsrc node can
-	# be replaced with sdc-node.)
-	git checkout ui/assets/package-lock.json
+ui/assets/main.css: $(NPM_INSTALLED) ui/assets/main.in.css ui/assets/tailwind.config.js $(J2_FILES)
+	cd ui/assets && ./node_modules/.bin/tailwindcss -m -i ./main.in.css -o ./main.css
+	touch $@
 
-ui/assets/main.css: ui/assets/main.in.css ui/assets/tailwind.config.js $(J2_FILES)
-	cd ui/assets && \
-		./node_modules/.bin/tailwindcss -m -i ./main.in.css -o ./main.css && \
-		gsed -i -e 's/\/\*\#\ sourceMappingURL=main.css.map\ \*\///' ./main.css
+ui/assets/main.css.gz: ui/assets/main.css
+	gzip -n -c $< > $@.tmp && mv $@.tmp $@
 
-ui/assets/main.css.gz: ui/assets/node_modules ui/assets/main.css
-	cd ui/assets && rm -f ./main.css.gz && gzip ./main.css
-
-ui/assets/main.js: ui/assets/node_modules $(JS_FILES)
-	cd ui/assets && \
-	./node_modules/.bin/esbuild main.in.js \
-		--bundle \
-		--format=esm \
-		--outfile=main.js
+ui/assets/main.js: $(NPM_INSTALLED) $(JS_FILES)
+	cd ui/assets && ./node_modules/.bin/esbuild main.in.js \
+		--bundle --format=esm --outfile=main.js
 
 ui/assets/main.js.gz: ui/assets/main.js
-	cd ui/assets && rm -f main.js.gz && gzip ./main.js
+	gzip -n -c $< > $@.tmp && mv $@.tmp $@
+
+.SECONDARY: ui/assets/main.css ui/assets/main.js
 
 .PHONY: assets
 assets: nodejs ui/assets/main.css.gz ui/assets/main.js.gz
@@ -85,31 +75,41 @@ clean-mock-db:
 	rm -f test/data/db/{img,vm}/*.json
 
 .PHONY: fmt-js
-fmt-js:
+fmt-js: $(NPM_INSTALLED)
 	cd ui/assets && npm run fmt
+
+.PHONY: lint-js fmt-check test-delivery
+lint-js: $(NPM_INSTALLED)
+	cd ui/assets && npm run lint
+
+fmt-check: | $(CARGO_EXEC)
+	$(CARGO) fmt --all -- --check
+
+test-delivery: $(NPM_INSTALLED)
+	node --test test/build.test.cjs test/mock-vmadm.test.cjs test/delivery.test.cjs test/delivery-wrappers.test.cjs test/provision-payload.test.cjs
 
 .PHONY: all
 all: release_build
 
 .PHONY: release_build
 release_build: assets $(RS_FILES) | $(CARGO_EXEC)
-	$(CARGO) build --release
+	$(CARGO) build --locked --release
 
 .PHONY: debug
 debug: assets $(RS_FILES) | $(CARGO_EXEC)
-	$(CARGO) build
+	$(CARGO) build --locked
 
 .PHONY: fmt
 fmt: | $(CARGO_EXEC)
-	$(CARGO) fmt
+	$(CARGO) fmt --all
 
 .PHONY: clippy
-clippy: | $(CARGO_EXEC)
-	$(CARGO) clippy
+clippy: assets | $(CARGO_EXEC)
+	$(CARGO) clippy --locked --all-targets -- -D warnings
 
 .PHONY: version
 version:
-	@$(CARGO) metadata --format-version 1 --offline
+	@$(CARGO) metadata --locked --format-version 1 --offline
 
 .PHONY: license-check
 license-check: | $(CARGO_EXEC)
@@ -122,18 +122,18 @@ update: | $(CARGO_EXEC)
 
 .PHONY: doc
 doc: | $(CARGO_EXEC)
-	$(CARGO) doc --open
+	$(CARGO) doc --locked --open
 
 .PHONY: devrun
 devrun: debug
 	./tools/devrun.sh
 
 .PHONY: check
-check:: assets fmt fmt-js clippy
+check:: assets fmt-check lint-js clippy
 
 .PHONY: test
-test: | $(CARGO_EXEC)
-	$(CARGO) test
+test: assets test-delivery | $(CARGO_EXEC)
+	$(CARGO) test --locked
 
 .PHONY: release
 release: all
@@ -190,5 +190,6 @@ publish-artifacts: release
 
 include ./deps/eng/tools/mk/Makefile.deps
 include ./deps/eng/tools/mk/Makefile.targ
-include ./deps/eng/tools/mk/Makefile.rust.targ
+# Keep toolchain bootstrap separate from the inherited unlocked/mutating check.
+include ./tools/rust-bootstrap.mk
 

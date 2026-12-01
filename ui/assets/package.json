@@ -4,8 +4,14 @@
   "description": "Static assets for SmartOS UI",
   "author": "MNX Cloud (mnx.io)",
   "license": "MPL-2.0",
+  "packageManager": "npm@10.9.9",
+  "engines": {
+    "node": "22.23.5",
+    "npm": "10.9.9"
+  },
   "scripts": {
-    "fmt": "standard --fix *.js ../../test/mock/imgadm ../../test/mock/vmadm ../../test/mock/vminfod"
+    "fmt": "standard --fix --ignore main.js *.js ../../test/mock/imgadm ../../test/mock/vmadm ../../test/mock/vminfod",
+    "lint": "standard --ignore main.js *.js ../../test/mock/imgadm ../../test/mock/vmadm ../../test/mock/vminfod"
   },
   "dependencies": {
     "@tailwindcss/forms": "^0.5.7",
